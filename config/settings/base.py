@@ -210,7 +210,13 @@ CHANNEL_LAYERS = {
     "default": {
         "BACKEND": "channels_redis.core.RedisChannelLayer",
         "CONFIG": {
-            "hosts": [(os.getenv("REDIS_HOST", "127.0.0.1"), int(os.getenv("REDIS_PORT", 6379)))],
+            # Prefer full URL so Redis DB index stays isolated from other apps
+            "hosts": [
+                os.getenv(
+                    "REDIS_CHANNELS_URL",
+                    f"redis://{os.getenv('REDIS_HOST', '127.0.0.1')}:{os.getenv('REDIS_PORT', '6379')}/13",
+                )
+            ],
         },
     },
 }

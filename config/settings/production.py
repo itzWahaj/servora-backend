@@ -8,17 +8,26 @@ from .base import *  # noqa: F401, F403
 
 DEBUG = False
 
-ALLOWED_HOSTS = os.getenv("ALLOWED_HOSTS", "").split(",")
+ALLOWED_HOSTS = [
+    h.strip() for h in os.getenv("ALLOWED_HOSTS", "").split(",") if h.strip()
+]
 
-# Security settings
+# Security settings — SSL redirect/cookies optional until a domain + cert exist
+_ssl = os.getenv("SECURE_SSL_REDIRECT", "false").lower() in ("1", "true", "yes")
 SECURE_BROWSER_XSS_FILTER = True
 SECURE_CONTENT_TYPE_NOSNIFF = True
-SESSION_COOKIE_SECURE = True
-CSRF_COOKIE_SECURE = True
-SECURE_SSL_REDIRECT = True
-SECURE_HSTS_SECONDS = 31536000
-SECURE_HSTS_INCLUDE_SUBDOMAINS = True
-SECURE_HSTS_PRELOAD = True
+SESSION_COOKIE_SECURE = _ssl
+CSRF_COOKIE_SECURE = _ssl
+SECURE_SSL_REDIRECT = _ssl
+SECURE_HSTS_SECONDS = 31536000 if _ssl else 0
+SECURE_HSTS_INCLUDE_SUBDOMAINS = _ssl
+SECURE_HSTS_PRELOAD = _ssl
+
+CSRF_TRUSTED_ORIGINS = [
+    o.strip()
+    for o in os.getenv("CSRF_TRUSTED_ORIGINS", "").split(",")
+    if o.strip()
+]
 
 # Email backend — configure for your provider
 EMAIL_BACKEND = "django.core.mail.backends.smtp.EmailBackend"

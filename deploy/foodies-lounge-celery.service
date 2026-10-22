@@ -1,0 +1,22 @@
+[Unit]
+Description=Foodie's Lounge Celery Worker
+After=network.target redis-server.service foodies-lounge-api.service
+Wants=redis-server.service
+
+[Service]
+Type=simple
+User=www-data
+Group=www-data
+WorkingDirectory=/var/www/foodies_lounge_backend
+EnvironmentFile=/var/www/foodies_lounge_backend/.env
+Environment="PATH=/var/www/foodies_lounge_backend/.venv/bin"
+Environment="DJANGO_SETTINGS_MODULE=config.settings.production"
+ExecStart=/var/www/foodies_lounge_backend/.venv/bin/celery \
+    -A config worker -l info --concurrency=2
+Restart=always
+RestartSec=5
+MemoryMax=768M
+TasksMax=32
+
+[Install]
+WantedBy=multi-user.target
