@@ -141,6 +141,8 @@ STATIC_ROOT = BASE_DIR / "staticfiles"
 
 MEDIA_URL = "media/"
 MEDIA_ROOT = BASE_DIR / "media"
+# Absolute origin for uploaded media URLs (e.g. http://187.53.140.138:8003)
+PUBLIC_BASE_URL = os.getenv("PUBLIC_BASE_URL", "").rstrip("/")
 
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
@@ -249,7 +251,25 @@ CLOUDINARY_STORAGE = {
     "API_SECRET": os.getenv("CLOUDINARY_API_SECRET", ""),
 }
 
-DEFAULT_FILE_STORAGE = "cloudinary_storage.storage.MediaCloudinaryStorage"
+# Prefer Cloudinary when configured; otherwise store under MEDIA_ROOT (nginx /media/)
+_USE_CLOUDINARY = all(
+    [
+        CLOUDINARY_STORAGE["CLOUD_NAME"],
+        CLOUDINARY_STORAGE["API_KEY"],
+        CLOUDINARY_STORAGE["API_SECRET"],
+    ]
+)
+DEFAULT_FILE_STORAGE = (
+    "cloudinary_storage.storage.MediaCloudinaryStorage"
+    if _USE_CLOUDINARY
+    else "django.core.files.storage.FileSystemStorage"
+)
+STORAGES = {
+    "default": {"BACKEND": DEFAULT_FILE_STORAGE},
+    "staticfiles": {
+        "BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage",
+    },
+}
 
 # --------------------------------------------------------------------------
 # CORS

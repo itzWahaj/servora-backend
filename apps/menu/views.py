@@ -1,7 +1,12 @@
+import uuid
+
 from django.conf import settings
 from django.contrib.postgres.search import TrigramSimilarity
+from django.core.files.storage import default_storage
+from django.utils.text import get_valid_filename
 from rest_framework import viewsets, permissions, status
-from rest_framework.decorators import action
+from rest_framework.decorators import action, api_view, parser_classes, permission_classes
+from rest_framework.parsers import FormParser, MultiPartParser
 from rest_framework.response import Response
 
 from apps.restaurant.views import IsAdminOrReadOnly
@@ -16,6 +21,68 @@ from .serializers import (
     ItemModifierSerializer,
 )
 from .filters import MenuItemFilter
+
+ALLOWED_IMAGE_TYPES = {
+    "image/jpeg",
+    "image/png",
+    "image/webp",
+    "image/gif",
+}
+MAX_UPLOAD_BYTES = 8 * 1024 * 1024  # 8 MB
+
+
+class IsStaffOrAdmin(permissions.BasePermission):
+    """Staff console users may upload media."""
+
+    def has_permission(self, request, view):
+        user = request.user
+        if not user or not user.is_authenticated:
+            return False
+        if getattr(user, "is_superuser", False) or getattr(user, "is_staff", False):
+            return True
+        return getattr(user, "role", None) in ("admin", "staff")
+
+
+@api_view(["POST"])
+@parser_classes([MultiPartParser, FormParser])
+@permission_classes([IsStaffOrAdmin])
+def upload_menu_image(request):
+    """
+    Upload a menu/category image.
+    Returns { url } suitable for image_url fields.
+    """
+    upload = request.FILES.get("file") or request.FILES.get("image")
+    if not upload:
+        return Response({"detail": "No image file provided."}, status=status.HTTP_400_BAD_REQUEST)
+
+    content_type = (upload.content_type or "").lower()
+    if content_type not in ALLOWED_IMAGE_TYPES:
+        return Response(
+            {"detail": "Only JPEG, PNG, WebP, or GIF images are allowed."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+    if upload.size and upload.size > MAX_UPLOAD_BYTES:
+        return Response(
+            {"detail": "Image must be 8 MB or smaller."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    folder = (request.data.get("folder") or "menu").strip().replace("..", "")
+    folder = folder.strip("/") or "menu"
+    safe_name = get_valid_filename(upload.name) or "image.jpg"
+    storage_path = f"{folder}/{uuid.uuid4().hex}_{safe_name}"
+    saved = default_storage.save(storage_path, upload)
+    url = default_storage.url(saved)
+
+    if url.startswith("/"):
+        # Prefer public VPS URL when behind the Vercel proxy
+        public = (getattr(settings, "PUBLIC_BASE_URL", None) or "").rstrip("/")
+        if public:
+            url = f"{public}{url}"
+        else:
+            url = request.build_absolute_uri(url)
+
+    return Response({"url": url, "path": saved}, status=status.HTTP_201_CREATED)
 
 
 def _dev_or_admin_readonly():

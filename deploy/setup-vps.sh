@@ -72,6 +72,7 @@ CELERY_RESULT_BACKEND=redis://127.0.0.1:6379/${REDIS_RESULT_DB}
 CORS_ALLOWED_ORIGINS=http://${VPS_IP}:${PUBLIC_PORT},http://localhost:3000,http://localhost:3001,http://127.0.0.1:3001
 
 DEFAULT_FROM_EMAIL=thefoodieslounge1@gmail.com
+PUBLIC_BASE_URL=http://${VPS_IP}:${PUBLIC_PORT}
 EOF
 chmod 640 "$APP_DIR/.env"
 
