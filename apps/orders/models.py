@@ -1,0 +1,166 @@
+import uuid
+
+from django.conf import settings
+from django.db import models
+from django.utils import timezone
+
+
+class Order(models.Model):
+    """
+    Customer order with full status lifecycle.
+    Stores snapshot prices so historical orders stay accurate.
+    """
+
+    class Status(models.TextChoices):
+        PENDING = "pending", "Pending"
+        CONFIRMED = "confirmed", "Confirmed"
+        PREPARING = "preparing", "Preparing"
+        READY = "ready", "Ready for Pickup/Delivery"
+        OUT_FOR_DELIVERY = "out_for_delivery", "Out for Delivery"
+        DELIVERED = "delivered", "Delivered"
+        CANCELLED = "cancelled", "Cancelled"
+
+    class OrderType(models.TextChoices):
+        DELIVERY = "delivery", "Delivery"
+        PICKUP = "pickup", "Pickup"
+
+    # Core fields
+    order_number = models.CharField(max_length=20, unique=True, db_index=True, editable=False)
+    customer = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="orders",
+    )
+    restaurant = models.ForeignKey(
+        "restaurant.Restaurant",
+        on_delete=models.CASCADE,
+        related_name="orders",
+    )
+    delivery_address = models.ForeignKey(
+        "accounts.Address",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="orders",
+    )
+
+    # Status & type
+    status = models.CharField(max_length=20, choices=Status.choices, default=Status.PENDING, db_index=True)
+    order_type = models.CharField(max_length=10, choices=OrderType.choices, default=OrderType.DELIVERY)
+
+    # Financial snapshot
+    subtotal = models.DecimalField(max_digits=10, decimal_places=2, default=0)
+    delivery_fee = models.DecimalField(max_digits=8, decimal_places=2, default=0)
+    tax_amount = models.DecimalField(max_digits=8, decimal_places=2, default=0)
+    discount_amount = models.DecimalField(max_digits=8, decimal_places=2, default=0)
+    total = models.DecimalField(max_digits=10, decimal_places=2, default=0)
+
+    # Notes
+    special_instructions = models.TextField(blank=True, default="")
+
+    # Timestamps
+    estimated_delivery = models.DateTimeField(blank=True, null=True)
+    placed_at = models.DateTimeField(auto_now_add=True)
+    confirmed_at = models.DateTimeField(blank=True, null=True)
+    preparing_at = models.DateTimeField(blank=True, null=True)
+    ready_at = models.DateTimeField(blank=True, null=True)
+    delivered_at = models.DateTimeField(blank=True, null=True)
+    cancelled_at = models.DateTimeField(blank=True, null=True)
+
+    class Meta:
+        ordering = ["-placed_at"]
+        indexes = [
+            models.Index(fields=["customer", "-placed_at"]),
+            models.Index(fields=["restaurant", "status"]),
+        ]
+
+    def __str__(self):
+        return f"Order #{self.order_number} — {self.get_status_display()}"
+
+    def save(self, *args, **kwargs):
+        if not self.order_number:
+            self.order_number = self._generate_order_number()
+        super().save(*args, **kwargs)
+
+    @staticmethod
+    def _generate_order_number():
+        """Generate a short, readable order number like 'ORD-A3F8B2'."""
+        return f"ORD-{uuid.uuid4().hex[:6].upper()}"
+
+    def update_status(self, new_status):
+        """Update status and set corresponding timestamp."""
+        self.status = new_status
+        now = timezone.now()
+        timestamp_map = {
+            self.Status.CONFIRMED: "confirmed_at",
+            self.Status.PREPARING: "preparing_at",
+            self.Status.READY: "ready_at",
+            self.Status.DELIVERED: "delivered_at",
+            self.Status.CANCELLED: "cancelled_at",
+        }
+        if field := timestamp_map.get(new_status):
+            setattr(self, field, now)
+        self.save()
+
+    def calculate_totals(self):
+        """Recalculate order totals from items."""
+        self.subtotal = sum(item.total_price for item in self.items.all())
+        self.tax_amount = self.subtotal * self.restaurant.tax_rate
+        self.total = self.subtotal + self.delivery_fee + self.tax_amount - self.discount_amount
+        self.save(update_fields=["subtotal", "tax_amount", "total"])
+
+
+class OrderItem(models.Model):
+    """
+    Individual item in an order.
+    Stores name and price as snapshots at order time.
+    """
+
+    order = models.ForeignKey(Order, on_delete=models.CASCADE, related_name="items")
+    menu_item = models.ForeignKey(
+        "menu.MenuItem",
+        on_delete=models.SET_NULL,
+        null=True,
+        related_name="order_items",
+    )
+    # Snapshot fields — frozen at order time
+    item_name = models.CharField(max_length=200)
+    unit_price = models.DecimalField(max_digits=10, decimal_places=2)
+    quantity = models.PositiveIntegerField(default=1)
+    total_price = models.DecimalField(max_digits=10, decimal_places=2)
+    notes = models.TextField(blank=True, default="")
+
+    class Meta:
+        ordering = ["id"]
+
+    def __str__(self):
+        return f"{self.quantity}x {self.item_name}"
+
+    def save(self, *args, **kwargs):
+        # Calculate total including modifier adjustments
+        modifier_total = sum(
+            mod.price_adjustment for mod in self.modifiers.all()
+        ) if self.pk else 0
+        self.total_price = (self.unit_price + modifier_total) * self.quantity
+        super().save(*args, **kwargs)
+
+
+class OrderItemModifier(models.Model):
+    """
+    Modifier selected for an order item.
+    Snapshot of modifier at order time.
+    """
+
+    order_item = models.ForeignKey(OrderItem, on_delete=models.CASCADE, related_name="modifiers")
+    item_modifier = models.ForeignKey(
+        "menu.ItemModifier",
+        on_delete=models.SET_NULL,
+        null=True,
+    )
+    # Snapshot fields
+    modifier_name = models.CharField(max_length=200)
+    group_name = models.CharField(max_length=100)
+    price_adjustment = models.DecimalField(max_digits=8, decimal_places=2, default=0)
+
+    def __str__(self):
+        return f"{self.group_name}: {self.modifier_name}"

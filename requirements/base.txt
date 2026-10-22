@@ -1,0 +1,32 @@
+# Core
+Django>=5.1,<5.2
+djangorestframework>=3.15,<4.0
+djangorestframework-simplejwt>=5.3,<6.0
+djoser>=2.2,<3.0
+django-cors-headers>=4.4,<5.0
+django-filter>=24.3,<25.0
+drf-nested-routers>=0.94,<1.0
+
+# Database
+psycopg[binary]>=3.2,<4.0
+
+# Async & WebSockets
+channels>=4.1,<5.0
+channels-redis>=4.2,<5.0
+daphne>=4.1,<5.0
+
+# Task queue
+celery>=5.4,<6.0
+redis>=5.0,<6.0
+
+# Media / Images
+Pillow>=10.4,<11.0
+cloudinary>=1.41,<2.0
+django-cloudinary-storage>=0.3,<1.0
+
+# Payments
+stripe>=10.0,<11.0
+requests>=2.32,<3.0
+
+# Environment
+python-dotenv>=1.0,<2.0
