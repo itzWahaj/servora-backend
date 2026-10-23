@@ -52,10 +52,56 @@ class CustomerProfile(models.Model):
     full_name = models.CharField(max_length=150)
     avatar_url = models.URLField(blank=True, default="")
     date_of_birth = models.DateField(blank=True, null=True)
+    loyalty_points = models.PositiveIntegerField(default=0)
     created_at = models.DateTimeField(auto_now_add=True)
 
     def __str__(self):
         return f"{self.full_name} ({self.user.email})"
+
+    @property
+    def loyalty_tier(self):
+        """Tier from delivered-order count (synced via loyalty_points / orders)."""
+        from apps.orders.models import Order
+
+        delivered = Order.objects.filter(
+            customer=self.user, status=Order.Status.DELIVERED
+        ).count()
+        if delivered >= 20:
+            return "VIP Gold"
+        if delivered >= 10:
+            return "Platinum"
+        if delivered >= 3:
+            return "Silver"
+        return "Member"
+
+    def award_order_points(self, order_total):
+        """+1 point per Rs. 100 of delivered order total."""
+        from decimal import Decimal
+
+        pts = int(Decimal(str(order_total)) // 100)
+        if pts > 0:
+            self.loyalty_points += pts
+            self.save(update_fields=["loyalty_points"])
+        return pts
+
+
+class FavoriteItem(models.Model):
+    """Customer saved / favourited menu items."""
+
+    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name="favorites")
+    menu_item = models.ForeignKey(
+        "menu.MenuItem",
+        on_delete=models.CASCADE,
+        related_name="favorited_by",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        unique_together = ("user", "menu_item")
+        ordering = ["-created_at"]
+
+    def __str__(self):
+        return f"{self.user.email} ♥ {self.menu_item_id}"
 
 
 class StaffProfile(models.Model):

@@ -2,7 +2,7 @@ from django.db import transaction
 from rest_framework import serializers
 
 from apps.menu.models import MenuItem, ItemModifier
-from .models import Order, OrderItem, OrderItemModifier
+from .models import Order, OrderItem, OrderItemModifier, OrderRating
 
 
 class OrderItemModifierSerializer(serializers.ModelSerializer):
@@ -14,51 +14,128 @@ class OrderItemModifierSerializer(serializers.ModelSerializer):
 
 class OrderItemSerializer(serializers.ModelSerializer):
     modifiers = OrderItemModifierSerializer(many=True, read_only=True)
+    menu_item_id = serializers.IntegerField(read_only=True)
 
     class Meta:
         model = OrderItem
         fields = (
-            "id", "menu_item", "item_name", "unit_price",
+            "id", "menu_item", "menu_item_id", "item_name", "unit_price",
             "quantity", "total_price", "notes", "modifiers",
         )
         read_only_fields = ("item_name", "unit_price", "total_price")
 
 
+class OrderCustomerNestedSerializer(serializers.Serializer):
+    """Compact customer payload for admin Kanban / mobile receipts."""
+
+    id = serializers.IntegerField()
+    name = serializers.SerializerMethodField()
+    phone = serializers.CharField(allow_null=True)
+    email = serializers.EmailField()
+
+    def get_name(self, obj):
+        profile = getattr(obj, "customer_profile", None)
+        if profile and profile.full_name:
+            return profile.full_name
+        staff = getattr(obj, "staff_profile", None)
+        if staff and staff.full_name:
+            return staff.full_name
+        return obj.email
+
+
+class OrderAddressNestedSerializer(serializers.Serializer):
+    id = serializers.IntegerField()
+    label = serializers.CharField()
+    address_line_1 = serializers.CharField()
+    address_line_2 = serializers.CharField(allow_blank=True)
+    city = serializers.CharField()
+
+
 class OrderSerializer(serializers.ModelSerializer):
-    """Full order serializer with nested items."""
+    """Full order serializer with nested items, customer, and address."""
 
     items = OrderItemSerializer(many=True, read_only=True)
     status_display = serializers.CharField(source="get_status_display", read_only=True)
+    customer = OrderCustomerNestedSerializer(read_only=True)
+    delivery_address = OrderAddressNestedSerializer(read_only=True)
+    restaurant_id = serializers.IntegerField(read_only=True)
+    restaurant_name = serializers.CharField(source="restaurant.name", read_only=True)
+    payment_method = serializers.SerializerMethodField()
+    payment_status = serializers.SerializerMethodField()
+    rating = serializers.SerializerMethodField()
 
     class Meta:
         model = Order
         fields = (
-            "id", "order_number", "customer", "restaurant",
-            "delivery_address", "status", "status_display", "order_type",
-            "subtotal", "delivery_fee", "tax_amount", "discount_amount",
-            "total", "special_instructions", "estimated_delivery",
-            "placed_at", "confirmed_at", "preparing_at", "ready_at",
-            "delivered_at", "cancelled_at", "items",
+            "id", "order_number", "customer", "restaurant", "restaurant_id",
+            "restaurant_name", "delivery_address", "status", "status_display",
+            "order_type", "subtotal", "delivery_fee", "tax_amount",
+            "discount_amount", "tip_amount", "total", "special_instructions",
+            "loyalty_points_awarded", "estimated_delivery", "placed_at",
+            "confirmed_at", "preparing_at", "ready_at", "delivered_at",
+            "cancelled_at", "items", "payment_method", "payment_status",
+            "rating",
         )
         read_only_fields = (
             "id", "order_number", "customer", "subtotal", "tax_amount",
-            "total", "placed_at", "confirmed_at", "preparing_at",
-            "ready_at", "delivered_at", "cancelled_at",
+            "total", "loyalty_points_awarded", "placed_at", "confirmed_at",
+            "preparing_at", "ready_at", "delivered_at", "cancelled_at",
         )
+
+    def get_payment_method(self, obj):
+        payment = getattr(obj, "payment", None)
+        return payment.method if payment else None
+
+    def get_payment_status(self, obj):
+        payment = getattr(obj, "payment", None)
+        return payment.status if payment else None
+
+    def get_rating(self, obj):
+        rating = getattr(obj, "rating", None)
+        if not rating:
+            return None
+        return {"score": rating.score, "comment": rating.comment}
 
 
 class OrderListSerializer(serializers.ModelSerializer):
-    """Slim serializer for order lists."""
+    """List serializer with enough nested data for admin + mobile history."""
 
     status_display = serializers.CharField(source="get_status_display", read_only=True)
     items_count = serializers.IntegerField(source="items.count", read_only=True)
+    items = OrderItemSerializer(many=True, read_only=True)
+    customer = OrderCustomerNestedSerializer(read_only=True)
+    delivery_address = OrderAddressNestedSerializer(read_only=True)
+    restaurant_id = serializers.IntegerField(read_only=True)
+    restaurant_name = serializers.CharField(source="restaurant.name", read_only=True)
+    payment_method = serializers.SerializerMethodField()
+    payment_status = serializers.SerializerMethodField()
+    rating = serializers.SerializerMethodField()
 
     class Meta:
         model = Order
         fields = (
             "id", "order_number", "status", "status_display",
-            "order_type", "total", "placed_at", "items_count",
+            "order_type", "total", "subtotal", "delivery_fee", "tax_amount",
+            "discount_amount", "tip_amount", "placed_at", "estimated_delivery",
+            "items_count", "items", "customer", "delivery_address",
+            "restaurant_id", "restaurant_name",
+            "payment_method", "payment_status", "rating",
+            "loyalty_points_awarded",
         )
+
+    def get_payment_method(self, obj):
+        payment = getattr(obj, "payment", None)
+        return payment.method if payment else None
+
+    def get_payment_status(self, obj):
+        payment = getattr(obj, "payment", None)
+        return payment.status if payment else None
+
+    def get_rating(self, obj):
+        rating = getattr(obj, "rating", None)
+        if not rating:
+            return None
+        return {"score": rating.score, "comment": rating.comment}
 
 
 # --- Order creation (from cart) ---
@@ -86,12 +163,16 @@ class OrderCreateSerializer(serializers.Serializer):
     delivery_address_id = serializers.IntegerField(required=False, allow_null=True)
     order_type = serializers.ChoiceField(choices=Order.OrderType.choices)
     special_instructions = serializers.CharField(required=False, default="")
+    tip_amount = serializers.DecimalField(
+        max_digits=8, decimal_places=2, required=False, default=0
+    )
     items = OrderItemCreateSerializer(many=True, min_length=1)
 
     @transaction.atomic
     def create(self, validated_data):
         user = self.context["request"].user
         items_data = validated_data.pop("items")
+        tip_amount = validated_data.get("tip_amount") or 0
 
         # Create the order
         order = Order.objects.create(
@@ -100,12 +181,15 @@ class OrderCreateSerializer(serializers.Serializer):
             delivery_address_id=validated_data.get("delivery_address_id"),
             order_type=validated_data["order_type"],
             special_instructions=validated_data.get("special_instructions", ""),
+            tip_amount=tip_amount,
             delivery_fee=0,  # Will be set from restaurant settings
         )
 
         # Set delivery fee from restaurant
         if order.order_type == Order.OrderType.DELIVERY:
             order.delivery_fee = order.restaurant.delivery_fee
+        else:
+            order.tip_amount = 0  # tips are delivery-only
 
         # Create order items with snapshots
         for item_data in items_data:
@@ -146,3 +230,8 @@ class OrderStatusUpdateSerializer(serializers.Serializer):
     """For admin to update order status."""
     status = serializers.ChoiceField(choices=Order.Status.choices)
     estimated_delivery = serializers.DateTimeField(required=False, allow_null=True)
+
+
+class OrderRatingSerializer(serializers.Serializer):
+    score = serializers.IntegerField(min_value=1, max_value=5)
+    comment = serializers.CharField(required=False, allow_blank=True, default="")

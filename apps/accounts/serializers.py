@@ -2,7 +2,8 @@ from django.contrib.auth import get_user_model
 from djoser.serializers import UserCreateSerializer as DjoserUserCreateSerializer
 from rest_framework import serializers
 
-from .models import CustomerProfile, StaffProfile, Address
+from apps.orders.models import Order
+from .models import CustomerProfile, StaffProfile, Address, FavoriteItem
 
 User = get_user_model()
 
@@ -19,7 +20,6 @@ class UserCreateSerializer(DjoserUserCreateSerializer):
     def perform_create(self, validated_data):
         full_name = validated_data.pop("full_name", "")
         user = super().perform_create(validated_data)
-        # Create corresponding profile based on role
         if user.role == User.Role.CUSTOMER:
             CustomerProfile.objects.create(user=user, full_name=full_name)
         else:
@@ -28,9 +28,43 @@ class UserCreateSerializer(DjoserUserCreateSerializer):
 
 
 class CustomerProfileSerializer(serializers.ModelSerializer):
+    loyalty_tier = serializers.CharField(read_only=True)
+    orders_count = serializers.SerializerMethodField()
+    lifetime_spend = serializers.SerializerMethodField()
+    favorites_count = serializers.SerializerMethodField()
+
     class Meta:
         model = CustomerProfile
-        fields = ("full_name", "avatar_url", "date_of_birth")
+        fields = (
+            "full_name",
+            "avatar_url",
+            "date_of_birth",
+            "loyalty_points",
+            "loyalty_tier",
+            "orders_count",
+            "lifetime_spend",
+            "favorites_count",
+        )
+        read_only_fields = ("loyalty_points",)
+
+    def get_orders_count(self, obj):
+        return Order.objects.filter(
+            customer=obj.user, status=Order.Status.DELIVERED
+        ).count()
+
+    def get_lifetime_spend(self, obj):
+        from django.db.models import Sum
+
+        total = (
+            Order.objects.filter(
+                customer=obj.user, status=Order.Status.DELIVERED
+            ).aggregate(s=Sum("total"))["s"]
+            or 0
+        )
+        return float(total)
+
+    def get_favorites_count(self, obj):
+        return FavoriteItem.objects.filter(user=obj.user).count()
 
 
 class StaffProfileSerializer(serializers.ModelSerializer):
@@ -66,3 +100,17 @@ class AddressSerializer(serializers.ModelSerializer):
     def create(self, validated_data):
         validated_data["user"] = self.context["request"].user
         return super().create(validated_data)
+
+
+class FavoriteItemSerializer(serializers.ModelSerializer):
+    menu_item_id = serializers.IntegerField(read_only=True)
+    menu_item_name = serializers.CharField(source="menu_item.name", read_only=True)
+
+    class Meta:
+        model = FavoriteItem
+        fields = ("id", "menu_item", "menu_item_id", "menu_item_name", "created_at")
+        read_only_fields = ("id", "created_at", "menu_item_id", "menu_item_name")
+
+
+class FavoriteToggleSerializer(serializers.Serializer):
+    menu_item_id = serializers.IntegerField()

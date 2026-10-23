@@ -1,7 +1,7 @@
 from django.contrib import admin
 from django.contrib.auth.admin import UserAdmin as BaseUserAdmin
 
-from .models import User, CustomerProfile, StaffProfile, Address
+from .models import User, CustomerProfile, StaffProfile, Address, FavoriteItem
 
 
 @admin.register(User)
@@ -25,8 +25,14 @@ class UserAdmin(BaseUserAdmin):
 
 @admin.register(CustomerProfile)
 class CustomerProfileAdmin(admin.ModelAdmin):
-    list_display = ("full_name", "user", "created_at")
+    list_display = ("full_name", "user", "loyalty_points", "created_at")
     search_fields = ("full_name", "user__email")
+
+
+@admin.register(FavoriteItem)
+class FavoriteItemAdmin(admin.ModelAdmin):
+    list_display = ("user", "menu_item", "created_at")
+    search_fields = ("user__email", "menu_item__name")
 
 
 @admin.register(StaffProfile)

@@ -1,6 +1,6 @@
 from django.contrib import admin
 
-from .models import Order, OrderItem, OrderItemModifier
+from .models import Order, OrderItem, OrderItemModifier, OrderRating
 
 
 class OrderItemInline(admin.TabularInline):
@@ -25,3 +25,9 @@ class OrderAdmin(admin.ModelAdmin):
 @admin.register(OrderItem)
 class OrderItemAdmin(admin.ModelAdmin):
     list_display = ("order", "item_name", "quantity", "unit_price", "total_price")
+
+
+@admin.register(OrderRating)
+class OrderRatingAdmin(admin.ModelAdmin):
+    list_display = ("order", "score", "created_at")
+    list_filter = ("score",)

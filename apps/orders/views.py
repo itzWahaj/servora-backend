@@ -4,12 +4,13 @@ from rest_framework.response import Response
 from channels.layers import get_channel_layer
 from asgiref.sync import async_to_sync
 
-from .models import Order
+from .models import Order, OrderRating
 from .serializers import (
     OrderSerializer,
     OrderListSerializer,
     OrderCreateSerializer,
     OrderStatusUpdateSerializer,
+    OrderRatingSerializer,
 )
 
 
@@ -31,7 +32,15 @@ class OrderViewSet(viewsets.ModelViewSet):
     permission_classes = [permissions.IsAuthenticated, IsOwnerOrAdmin]
 
     def get_queryset(self):
-        qs = Order.objects.select_related("restaurant", "customer", "delivery_address")
+        qs = Order.objects.select_related(
+            "restaurant",
+            "customer",
+            "customer__customer_profile",
+            "customer__staff_profile",
+            "delivery_address",
+            "payment",
+            "rating",
+        )
         qs = qs.prefetch_related("items__modifiers")
 
         if self.request.user.role == "admin":
@@ -49,11 +58,18 @@ class OrderViewSet(viewsets.ModelViewSet):
             return OrderCreateSerializer
         return OrderSerializer
 
-    def perform_create(self, serializer):
+    def create(self, request, *args, **kwargs):
+        """Create order and return the full OrderSerializer payload (not create input)."""
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
         order = serializer.save()
-        # Notify admin panel via WebSocket
         self._broadcast_order_event(order, "new_order")
-        return order
+        # Re-fetch with relations for nested customer / address / payment
+        order = self.get_queryset().get(pk=order.pk)
+        return Response(
+            OrderSerializer(order).data,
+            status=status.HTTP_201_CREATED,
+        )
 
     @action(detail=True, methods=["patch"])
     def update_status(self, request, pk=None):
@@ -88,6 +104,37 @@ class OrderViewSet(viewsets.ModelViewSet):
         qs = self.get_queryset().filter(status__in=active_statuses)
         serializer = OrderListSerializer(qs, many=True)
         return Response(serializer.data)
+
+    @action(detail=True, methods=["post"])
+    def rate(self, request, pk=None):
+        """Customer rates a delivered / cancelled-closed order (once)."""
+        order = self.get_object()
+        if order.customer_id != request.user.id and request.user.role != "admin":
+            return Response(
+                {"detail": "Not allowed."}, status=status.HTTP_403_FORBIDDEN
+            )
+        if order.status != Order.Status.DELIVERED:
+            return Response(
+                {"detail": "Only delivered orders can be rated."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if hasattr(order, "rating"):
+            return Response(
+                {"detail": "Order already rated."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        ser = OrderRatingSerializer(data=request.data)
+        ser.is_valid(raise_exception=True)
+        rating = OrderRating.objects.create(
+            order=order,
+            score=ser.validated_data["score"],
+            comment=ser.validated_data.get("comment", ""),
+        )
+        return Response(
+            {"score": rating.score, "comment": rating.comment},
+            status=status.HTTP_201_CREATED,
+        )
 
     def _broadcast_order_event(self, order, event_type):
         """Send order update to WebSocket channels."""

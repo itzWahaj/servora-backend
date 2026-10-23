@@ -53,10 +53,12 @@ class Order(models.Model):
     delivery_fee = models.DecimalField(max_digits=8, decimal_places=2, default=0)
     tax_amount = models.DecimalField(max_digits=8, decimal_places=2, default=0)
     discount_amount = models.DecimalField(max_digits=8, decimal_places=2, default=0)
+    tip_amount = models.DecimalField(max_digits=8, decimal_places=2, default=0)
     total = models.DecimalField(max_digits=10, decimal_places=2, default=0)
 
     # Notes
     special_instructions = models.TextField(blank=True, default="")
+    loyalty_points_awarded = models.PositiveIntegerField(default=0)
 
     # Timestamps
     estimated_delivery = models.DateTimeField(blank=True, null=True)
@@ -89,6 +91,7 @@ class Order(models.Model):
 
     def update_status(self, new_status):
         """Update status and set corresponding timestamp."""
+        previous = self.status
         self.status = new_status
         now = timezone.now()
         timestamp_map = {
@@ -102,12 +105,47 @@ class Order(models.Model):
             setattr(self, field, now)
         self.save()
 
+        # Award loyalty once when order first reaches delivered
+        if (
+            new_status == self.Status.DELIVERED
+            and previous != self.Status.DELIVERED
+            and self.loyalty_points_awarded == 0
+        ):
+            self._award_loyalty()
+
+    def _award_loyalty(self):
+        profile = getattr(self.customer, "customer_profile", None)
+        if not profile:
+            return
+        pts = profile.award_order_points(self.total)
+        if pts:
+            self.loyalty_points_awarded = pts
+            self.save(update_fields=["loyalty_points_awarded"])
+
     def calculate_totals(self):
-        """Recalculate order totals from items."""
+        """Recalculate order totals from items (includes tip)."""
         self.subtotal = sum(item.total_price for item in self.items.all())
         self.tax_amount = self.subtotal * self.restaurant.tax_rate
-        self.total = self.subtotal + self.delivery_fee + self.tax_amount - self.discount_amount
+        self.total = (
+            self.subtotal
+            + self.delivery_fee
+            + self.tax_amount
+            + self.tip_amount
+            - self.discount_amount
+        )
         self.save(update_fields=["subtotal", "tax_amount", "total"])
+
+
+class OrderRating(models.Model):
+    """Customer rating after delivery / pickup."""
+
+    order = models.OneToOneField(Order, on_delete=models.CASCADE, related_name="rating")
+    score = models.PositiveSmallIntegerField()  # 1–5
+    comment = models.TextField(blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    def __str__(self):
+        return f"Rating {self.score}★ for {self.order.order_number}"
 
 
 class OrderItem(models.Model):
