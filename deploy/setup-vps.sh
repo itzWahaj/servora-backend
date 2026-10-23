@@ -11,10 +11,12 @@ VPS_IP="${VPS_IP:-187.53.140.138}"
 # Unique ports — Flaship uses 8002 (nginx loopback) and 3000 (Next)
 PUBLIC_PORT=8003
 DAPHNE_PORT=8004
-# Redis DBs 10–12 reserved for this app (Flaship uses 0–1)
+# Redis DBs reserved for this app (Flaship uses 0–1)
 REDIS_BROKER_DB=10
 REDIS_RESULT_DB=11
 REDIS_CART_DB=12
+REDIS_CACHE_DB=14
+# channels layer uses 13 (see REDIS_CHANNELS_URL below)
 
 echo "==> App directory: $APP_DIR"
 mkdir -p "$APP_DIR"/{logs,media,staticfiles}
@@ -66,6 +68,7 @@ REDIS_HOST=127.0.0.1
 REDIS_PORT=6379
 REDIS_CHANNELS_URL=redis://127.0.0.1:6379/13
 REDIS_CART_URL=redis://127.0.0.1:6379/${REDIS_CART_DB}
+REDIS_CACHE_URL=redis://127.0.0.1:6379/${REDIS_CACHE_DB}
 CELERY_BROKER_URL=redis://127.0.0.1:6379/${REDIS_BROKER_DB}
 CELERY_RESULT_BACKEND=redis://127.0.0.1:6379/${REDIS_RESULT_DB}
 

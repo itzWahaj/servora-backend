@@ -12,6 +12,33 @@ ALLOWED_HOSTS = [
     h.strip() for h in os.getenv("ALLOWED_HOSTS", "").split(",") if h.strip()
 ]
 
+# --------------------------------------------------------------------------
+# Redis cache — shared throttle / cache across Gunicorn workers
+# DB 14 keeps this app isolated (broker 10, result 11, cart 12, channels 13)
+# --------------------------------------------------------------------------
+
+CACHES = {
+    "default": {
+        "BACKEND": "django_redis.cache.RedisCache",
+        "LOCATION": REDIS_CACHE_URL,  # noqa: F405
+        "OPTIONS": {
+            "CLIENT_CLASS": "django_redis.client.DefaultClient",
+            "SOCKET_CONNECT_TIMEOUT": 5,
+            "SOCKET_TIMEOUT": 5,
+            # Prefer availability: if Redis blips, serve traffic instead of 500s.
+            # Throttling fails open briefly until Redis returns.
+            "IGNORE_EXCEPTIONS": True,
+            "CONNECTION_POOL_KWARGS": {"max_connections": 32},
+        },
+        "KEY_PREFIX": "foodies",
+        "TIMEOUT": 60 * 15,
+    }
+}
+
+# Cache-backed sessions (DB fallback so logouts survive Redis flush)
+SESSION_ENGINE = "django.contrib.sessions.backends.cached_db"
+SESSION_CACHE_ALIAS = "default"
+
 # Security settings — SSL redirect/cookies optional until a domain + cert exist
 _ssl = os.getenv("SECURE_SSL_REDIRECT", "false").lower() in ("1", "true", "yes")
 SECURE_BROWSER_XSS_FILTER = True

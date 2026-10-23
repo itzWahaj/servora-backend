@@ -7,11 +7,18 @@ from django.urls import path, include
 from django.conf import settings
 from django.conf.urls.static import static
 
+from apps.accounts.auth_views import (
+    ThrottledTokenObtainPairView,
+    ThrottledTokenRefreshView,
+)
+
 
 urlpatterns = [
     path("admin/", admin.site.urls),
 
-    # Auth endpoints (Djoser)
+    # Auth — JWT create/refresh registered first with stricter throttles
+    path("api/auth/jwt/create/", ThrottledTokenObtainPairView.as_view(), name="jwt-create"),
+    path("api/auth/jwt/refresh/", ThrottledTokenRefreshView.as_view(), name="jwt-refresh"),
     path("api/auth/", include("djoser.urls")),
     path("api/auth/", include("djoser.urls.jwt")),
 

@@ -19,6 +19,9 @@ daphne>=4.1,<5.0
 celery>=5.4,<6.0
 redis>=5.0,<6.0
 
+# Cache / throttle store (shared across Gunicorn workers)
+django-redis>=5.4,<6.0
+
 # Media / Images
 Pillow>=10.4,<11.0
 cloudinary>=1.41,<2.0

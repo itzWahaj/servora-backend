@@ -164,14 +164,38 @@ REST_FRAMEWORK = {
     ),
     "DEFAULT_PAGINATION_CLASS": "rest_framework.pagination.PageNumberPagination",
     "PAGE_SIZE": 20,
+    # Throttle counters live in Django cache (Redis in production) so all
+    # Gunicorn workers share the same budget.
     "DEFAULT_THROTTLE_CLASSES": [
-        "rest_framework.throttling.AnonRateThrottle",
-        "rest_framework.throttling.UserRateThrottle",
+        "config.throttling.AnonAPIThrottle",
+        "config.throttling.UserAPIThrottle",
     ],
     "DEFAULT_THROTTLE_RATES": {
-        "anon": "100/hour",
-        "user": "1000/hour",
+        # ~8s store poll ≈ 7.5 req/min/device; headroom for NAT / café Wi‑Fi
+        "anon": "240/min",
+        "user": "360/min",
+        # Login / refresh — credential stuffing protection
+        "auth": "10/min",
     },
+}
+
+# --------------------------------------------------------------------------
+# Cache — Redis in production (see production.py); LocMem in development
+# --------------------------------------------------------------------------
+
+_REDIS_HOST = os.getenv("REDIS_HOST", "127.0.0.1")
+_REDIS_PORT = os.getenv("REDIS_PORT", "6379")
+REDIS_CACHE_URL = os.getenv(
+    "REDIS_CACHE_URL",
+    f"redis://{_REDIS_HOST}:{_REDIS_PORT}/14",
+)
+
+# Default: local memory (dev). Production overrides to django-redis.
+CACHES = {
+    "default": {
+        "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
+        "LOCATION": "foodies-lounge-local",
+    }
 }
 
 # --------------------------------------------------------------------------
