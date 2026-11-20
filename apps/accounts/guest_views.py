@@ -20,11 +20,16 @@ User = get_user_model()
 
 def _normalize_phone(raw: str) -> str:
     digits = re.sub(r"\D", "", raw or "")
-    if len(digits) >= 11 and digits.startswith("92"):
-        return "0" + digits[2:]
+    if len(digits) >= 12 and digits.startswith("92"):
+        digits = "0" + digits[2:]
     if len(digits) == 10 and digits.startswith("3"):
-        return "0" + digits
-    return digits
+        digits = "0" + digits
+    return digits[:11]
+
+
+def _is_valid_pk_mobile(phone: str) -> bool:
+    """Pakistani mobile: 03 followed by 9 digits."""
+    return bool(re.fullmatch(r"03\d{9}", phone or ""))
 
 
 class GuestCheckoutView(APIView):
@@ -53,9 +58,11 @@ class GuestCheckoutView(APIView):
                 {"detail": "Enter your name."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        if len(phone) < 10:
+        if not _is_valid_pk_mobile(phone):
             return Response(
-                {"detail": "Enter a valid phone number."},
+                {
+                    "detail": "Phone must be 11 digits starting with 03 (e.g. 03xxxxxxxxx)."
+                },
                 status=status.HTTP_400_BAD_REQUEST,
             )
         if len(address_line_1) < 5:
