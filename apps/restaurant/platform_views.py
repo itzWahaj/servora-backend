@@ -387,9 +387,18 @@ class PlatformRestaurantViewSet(viewsets.ViewSet):
                 action=PlatformAuditLog.Action.RESTAURANT_UPDATED,
                 summary=f"Updated Android APK for '{restaurant.name}'",
                 restaurant=restaurant,
-                metadata={"changed": changed},
+                metadata={
+                    "changed": changed,
+                    "apk_meta": (result.data or {}).get("apk_meta")
+                    if hasattr(result, "data")
+                    else None,
+                },
             )
-        return Response(_enrich_restaurant(restaurant))
+        payload = _enrich_restaurant(restaurant)
+        if hasattr(result, "data") and isinstance(result.data, dict):
+            payload["apk_meta_parsed"] = bool(result.data.get("apk_meta_parsed"))
+            payload["apk_meta"] = result.data.get("apk_meta") or {}
+        return Response(payload)
 
     @action(detail=True, methods=["post"], url_path="owners")
     @transaction.atomic

@@ -26,6 +26,8 @@ django-redis>=5.4,<6.0
 Pillow>=10.4,<11.0
 cloudinary>=1.41,<2.0
 django-cloudinary-storage>=0.3,<1.0
+# Parse package / versionName from uploaded guest APKs
+pyaxmlparser>=0.3.31,<1.0
 
 # Payments
 stripe>=10.0,<11.0
