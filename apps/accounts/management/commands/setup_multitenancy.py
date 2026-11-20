@@ -28,7 +28,7 @@ class Command(BaseCommand):
         parser.add_argument(
             "--platform-email",
             default=os.environ.get(
-                "PLATFORM_ADMIN_EMAIL", "platform@foodieslounge.com"
+                "PLATFORM_ADMIN_EMAIL", "platform@servora.com"
             ),
         )
         parser.add_argument(
@@ -74,8 +74,19 @@ class Command(BaseCommand):
         self.stdout.write(self.style.SUCCESS("Multitenancy cutover complete."))
 
     def _ensure_platform_admin(self, email: str, password: str) -> User:
+        email = email.lower().strip()
+        legacy_email = os.environ.get(
+            "PLATFORM_ADMIN_LEGACY_EMAIL", "platform@foodieslounge.com"
+        ).lower().strip()
+        if legacy_email and legacy_email != email:
+            legacy = User.objects.filter(email__iexact=legacy_email).first()
+            if legacy and not User.objects.filter(email__iexact=email).exists():
+                legacy.email = email
+                legacy.save(update_fields=["email"])
+                self.stdout.write(f"Renamed platform admin {legacy_email} → {email}")
+
         user, created = User.objects.get_or_create(
-            email=email.lower().strip(),
+            email=email,
             defaults={
                 "role": User.Role.PLATFORM_ADMIN,
                 "is_staff": True,

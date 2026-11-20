@@ -17,8 +17,19 @@ from apps.accounts.models import RestaurantMembership
 
 User = get_user_model()
 
-email = os.environ.get("PLATFORM_ADMIN_EMAIL", "platform@foodieslounge.com")
+email = os.environ.get("PLATFORM_ADMIN_EMAIL", "platform@servora.com").lower().strip()
 password = os.environ.get("PLATFORM_ADMIN_PASSWORD", "PlatformAdmin123!")
+legacy_email = os.environ.get(
+    "PLATFORM_ADMIN_LEGACY_EMAIL", "platform@foodieslounge.com"
+).lower().strip()
+
+# Rename legacy Foodie's Lounge platform login if still present
+if legacy_email and legacy_email != email:
+    legacy = User.objects.filter(email__iexact=legacy_email).first()
+    if legacy and not User.objects.filter(email__iexact=email).exists():
+        legacy.email = email
+        legacy.save(update_fields=["email"])
+        print("renamed", legacy_email, "→", email)
 
 user, created = User.objects.get_or_create(
     email=email,
