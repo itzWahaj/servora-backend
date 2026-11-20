@@ -12,6 +12,7 @@ from django.utils import timezone
 from django.utils.text import slugify
 from rest_framework import serializers, status, viewsets
 from rest_framework.decorators import action
+from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -19,6 +20,7 @@ from apps.accounts.models import RestaurantMembership, StaffProfile
 from apps.accounts.permissions import IsPlatformAdmin
 from apps.menu.models import Category, MenuItem
 from apps.orders.models import Order
+from apps.restaurant.apk_upload import save_android_apk
 from apps.restaurant.models import PlatformAuditLog, Restaurant
 from apps.restaurant.platform_audit import log_platform_action
 from apps.restaurant.serializers import RestaurantSerializer
@@ -58,6 +60,13 @@ class PlatformRestaurantUpdateSerializer(serializers.Serializer):
     instagram_url = serializers.URLField(required=False, allow_blank=True)
     maps_url = serializers.URLField(required=False, allow_blank=True)
     logo_url = serializers.URLField(required=False, allow_blank=True)
+    android_apk_url = serializers.URLField(required=False, allow_blank=True)
+    android_app_version = serializers.CharField(
+        required=False, allow_blank=True, max_length=32
+    )
+    android_package_name = serializers.CharField(
+        required=False, allow_blank=True, max_length=200
+    )
     delivery_fee = serializers.DecimalField(
         max_digits=8, decimal_places=2, required=False
     )
@@ -327,6 +336,59 @@ class PlatformRestaurantViewSet(viewsets.ViewSet):
             summary=f"Resumed orders for '{restaurant.name}'",
             restaurant=restaurant,
         )
+        return Response(_enrich_restaurant(restaurant))
+
+    @action(
+        detail=True,
+        methods=["post"],
+        url_path="android-apk",
+        parser_classes=[MultiPartParser, FormParser, JSONParser],
+    )
+    @transaction.atomic
+    def android_apk(self, request, pk=None):
+        """Upload APK or set download URL / version / package for a tenant."""
+        restaurant = get_object_or_404(Restaurant, pk=pk)
+        upload = request.FILES.get("file") or request.FILES.get("apk")
+        apk_url = request.data.get("apk_url")
+        if apk_url is None:
+            apk_url = request.data.get("android_apk_url")
+        version = request.data.get("version")
+        if version is None:
+            version = request.data.get("android_app_version")
+        package_name = request.data.get("package_name")
+        if package_name is None:
+            package_name = request.data.get("android_package_name")
+
+        before = {
+            "android_apk_url": restaurant.android_apk_url,
+            "android_app_version": restaurant.android_app_version,
+            "android_package_name": restaurant.android_package_name,
+        }
+        result = save_android_apk(
+            request,
+            restaurant,
+            upload=upload,
+            apk_url=apk_url if upload is None else None,
+            version=version,
+            package_name=package_name,
+        )
+        if result.status_code >= 400:
+            return result
+
+        restaurant.refresh_from_db()
+        changed = {
+            k: {"from": before[k], "to": getattr(restaurant, k)}
+            for k in before
+            if before[k] != getattr(restaurant, k)
+        }
+        if changed:
+            log_platform_action(
+                request=request,
+                action=PlatformAuditLog.Action.RESTAURANT_UPDATED,
+                summary=f"Updated Android APK for '{restaurant.name}'",
+                restaurant=restaurant,
+                metadata={"changed": changed},
+            )
         return Response(_enrich_restaurant(restaurant))
 
     @action(detail=True, methods=["post"], url_path="owners")

@@ -36,6 +36,25 @@ class Restaurant(models.Model):
     logo_url = models.URLField(blank=True, default="")
     cover_image_url = models.URLField(blank=True, default="")
 
+    # Per-tenant Android guest app (white-label APK / store listing)
+    android_apk_url = models.URLField(
+        blank=True,
+        default="",
+        help_text="Direct APK download or Play Store URL for this restaurant only",
+    )
+    android_app_version = models.CharField(
+        max_length=32,
+        blank=True,
+        default="",
+        help_text="Displayed version string, e.g. 1.2.0",
+    )
+    android_package_name = models.CharField(
+        max_length=200,
+        blank=True,
+        default="",
+        help_text="Android applicationId, e.g. com.servora.foodieslounge",
+    )
+
     # Operating hours stored as JSON:
     # {"monday": {"open": "09:00", "close": "23:00"}, "tuesday": {...}, ...}
     operating_hours = models.JSONField(default=dict, blank=True)
