@@ -1,10 +1,14 @@
-"""Platform super-admin APIs — provision restaurants and owners."""
+"""Platform super-admin APIs — provision, operate, and audit tenants."""
 
 from __future__ import annotations
 
+from datetime import timedelta
+
 from django.contrib.auth import get_user_model
 from django.db import transaction
+from django.db.models import Count, Q, Sum
 from django.shortcuts import get_object_or_404
+from django.utils import timezone
 from django.utils.text import slugify
 from rest_framework import serializers, status, viewsets
 from rest_framework.decorators import action
@@ -13,7 +17,10 @@ from rest_framework.views import APIView
 
 from apps.accounts.models import RestaurantMembership, StaffProfile
 from apps.accounts.permissions import IsPlatformAdmin
-from apps.restaurant.models import Restaurant
+from apps.menu.models import Category, MenuItem
+from apps.orders.models import Order
+from apps.restaurant.models import PlatformAuditLog, Restaurant
+from apps.restaurant.platform_audit import log_platform_action
 from apps.restaurant.serializers import RestaurantSerializer
 
 User = get_user_model()
@@ -40,38 +47,133 @@ class PlatformOwnerSerializer(serializers.Serializer):
     replace_existing = serializers.BooleanField(default=False)
 
 
+class PlatformRestaurantUpdateSerializer(serializers.Serializer):
+    name = serializers.CharField(max_length=200, required=False)
+    phone = serializers.CharField(required=False, allow_blank=True)
+    email = serializers.EmailField(required=False, allow_blank=True)
+    address = serializers.CharField(required=False, allow_blank=True)
+    description = serializers.CharField(required=False, allow_blank=True)
+    website = serializers.URLField(required=False, allow_blank=True)
+    facebook_url = serializers.URLField(required=False, allow_blank=True)
+    instagram_url = serializers.URLField(required=False, allow_blank=True)
+    maps_url = serializers.URLField(required=False, allow_blank=True)
+    logo_url = serializers.URLField(required=False, allow_blank=True)
+    delivery_fee = serializers.DecimalField(
+        max_digits=8, decimal_places=2, required=False
+    )
+    min_order_amount = serializers.DecimalField(
+        max_digits=8, decimal_places=2, required=False
+    )
+    delivery_radius_km = serializers.IntegerField(required=False, min_value=0)
+    estimated_delivery_minutes = serializers.IntegerField(required=False, min_value=1)
+    tax_rate = serializers.DecimalField(max_digits=5, decimal_places=4, required=False)
+    digital_tax_rate = serializers.DecimalField(
+        max_digits=5, decimal_places=4, required=False
+    )
+    is_active = serializers.BooleanField(required=False)
+    is_accepting_orders = serializers.BooleanField(required=False)
+
+
+def _enrich_restaurant(restaurant: Restaurant) -> dict:
+    owners = RestaurantMembership.objects.filter(
+        restaurant=restaurant,
+        role=RestaurantMembership.Role.OWNER,
+        is_active=True,
+    ).select_related("user")
+    staff_count = RestaurantMembership.objects.filter(
+        restaurant=restaurant,
+        is_active=True,
+        role__in=[
+            RestaurantMembership.Role.OWNER,
+            RestaurantMembership.Role.ADMIN,
+            RestaurantMembership.Role.KITCHEN,
+            RestaurantMembership.Role.DELIVERY,
+        ],
+    ).count()
+    customer_count = RestaurantMembership.objects.filter(
+        restaurant=restaurant,
+        is_active=True,
+        role=RestaurantMembership.Role.CUSTOMER,
+    ).count()
+    order_stats = Order.objects.filter(restaurant=restaurant).aggregate(
+        total_orders=Count("id"),
+        active_orders=Count(
+            "id",
+            filter=Q(
+                status__in=[
+                    Order.Status.PENDING,
+                    Order.Status.CONFIRMED,
+                    Order.Status.PREPARING,
+                    Order.Status.READY,
+                    Order.Status.OUT_FOR_DELIVERY,
+                ]
+            ),
+        ),
+        revenue=Sum(
+            "total",
+            filter=Q(status=Order.Status.DELIVERED),
+        ),
+    )
+    menu_items = MenuItem.objects.filter(category__restaurant=restaurant).count()
+    categories = Category.objects.filter(restaurant=restaurant).count()
+
+    payload = RestaurantSerializer(restaurant).data
+    payload["owners"] = [
+        {"id": m.user_id, "email": m.user.email, "role": m.role} for m in owners
+    ]
+    payload["stats"] = {
+        "staff_count": staff_count,
+        "customer_count": customer_count,
+        "total_orders": order_stats["total_orders"] or 0,
+        "active_orders": order_stats["active_orders"] or 0,
+        "revenue": float(order_stats["revenue"] or 0),
+        "menu_items": menu_items,
+        "categories": categories,
+    }
+    return payload
+
+
 class PlatformRestaurantViewSet(viewsets.ViewSet):
-    """GET/POST /api/platform/restaurants/"""
+    """CRUD + lifecycle for tenants."""
 
     permission_classes = [IsPlatformAdmin]
 
     def list(self, request):
         qs = Restaurant.objects.all().order_by("name")
-        data = []
-        for r in qs:
-            owners = RestaurantMembership.objects.filter(
-                restaurant=r,
-                role=RestaurantMembership.Role.OWNER,
-                is_active=True,
-            ).select_related("user")
-            payload = RestaurantSerializer(r).data
-            payload["owners"] = [
-                {"id": m.user_id, "email": m.user.email, "role": m.role}
-                for m in owners
-            ]
-            data.append(payload)
-        return Response(data)
+        status_filter = request.query_params.get("status")
+        if status_filter == "active":
+            qs = qs.filter(is_active=True)
+        elif status_filter == "disabled":
+            qs = qs.filter(is_active=False)
+        elif status_filter == "paused":
+            qs = qs.filter(is_active=True, is_accepting_orders=False)
+        q = (request.query_params.get("q") or "").strip()
+        if q:
+            qs = qs.filter(
+                Q(name__icontains=q)
+                | Q(slug__icontains=q)
+                | Q(address__icontains=q)
+                | Q(email__icontains=q)
+            )
+        return Response([_enrich_restaurant(r) for r in qs])
 
     def retrieve(self, request, pk=None):
         restaurant = get_object_or_404(Restaurant, pk=pk)
-        payload = RestaurantSerializer(restaurant).data
-        owners = RestaurantMembership.objects.filter(
-            restaurant=restaurant,
-            role=RestaurantMembership.Role.OWNER,
-            is_active=True,
-        ).select_related("user")
-        payload["owners"] = [
-            {"id": m.user_id, "email": m.user.email, "role": m.role} for m in owners
+        payload = _enrich_restaurant(restaurant)
+        recent = (
+            PlatformAuditLog.objects.filter(restaurant=restaurant)
+            .select_related("actor")[:20]
+        )
+        payload["recent_audit"] = [
+            {
+                "id": row.id,
+                "action": row.action,
+                "summary": row.summary,
+                "actor_email": row.actor.email if row.actor else None,
+                "created_at": row.created_at.isoformat(),
+                "metadata": row.metadata,
+            }
+            for row in recent
         ]
         return Response(payload)
 
@@ -124,9 +226,108 @@ class PlatformRestaurantViewSet(viewsets.ViewSet):
             is_active=True,
         )
 
-        payload = RestaurantSerializer(restaurant).data
+        log_platform_action(
+            request=request,
+            action=PlatformAuditLog.Action.RESTAURANT_CREATED,
+            summary=f"Created restaurant '{restaurant.name}' with owner {owner.email}",
+            restaurant=restaurant,
+            metadata={"owner_email": owner.email, "slug": restaurant.slug},
+        )
+
+        payload = _enrich_restaurant(restaurant)
         payload["owner"] = {"id": owner.id, "email": owner.email}
         return Response(payload, status=status.HTTP_201_CREATED)
+
+    @transaction.atomic
+    def partial_update(self, request, pk=None):
+        restaurant = get_object_or_404(Restaurant, pk=pk)
+        ser = PlatformRestaurantUpdateSerializer(data=request.data, partial=True)
+        ser.is_valid(raise_exception=True)
+        data = ser.validated_data
+        if not data:
+            return Response(
+                {"detail": "No fields to update."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        changed = {}
+        for field, value in data.items():
+            old = getattr(restaurant, field)
+            if old != value:
+                setattr(restaurant, field, value)
+                changed[field] = {"from": str(old), "to": str(value)}
+        if changed:
+            restaurant.save()
+            log_platform_action(
+                request=request,
+                action=PlatformAuditLog.Action.RESTAURANT_UPDATED,
+                summary=f"Updated restaurant '{restaurant.name}' ({', '.join(changed)})",
+                restaurant=restaurant,
+                metadata={"changed": changed},
+            )
+        return Response(_enrich_restaurant(restaurant))
+
+    @action(detail=True, methods=["post"], url_path="disable")
+    @transaction.atomic
+    def disable(self, request, pk=None):
+        restaurant = get_object_or_404(Restaurant, pk=pk)
+        restaurant.is_active = False
+        restaurant.is_accepting_orders = False
+        restaurant.save(update_fields=["is_active", "is_accepting_orders", "updated_at"])
+        log_platform_action(
+            request=request,
+            action=PlatformAuditLog.Action.RESTAURANT_DISABLED,
+            summary=f"Disabled restaurant '{restaurant.name}'",
+            restaurant=restaurant,
+        )
+        return Response(_enrich_restaurant(restaurant))
+
+    @action(detail=True, methods=["post"], url_path="enable")
+    @transaction.atomic
+    def enable(self, request, pk=None):
+        restaurant = get_object_or_404(Restaurant, pk=pk)
+        restaurant.is_active = True
+        restaurant.save(update_fields=["is_active", "updated_at"])
+        log_platform_action(
+            request=request,
+            action=PlatformAuditLog.Action.RESTAURANT_ENABLED,
+            summary=f"Enabled restaurant '{restaurant.name}'",
+            restaurant=restaurant,
+        )
+        return Response(_enrich_restaurant(restaurant))
+
+    @action(detail=True, methods=["post"], url_path="pause-orders")
+    @transaction.atomic
+    def pause_orders(self, request, pk=None):
+        restaurant = get_object_or_404(Restaurant, pk=pk)
+        restaurant.is_accepting_orders = False
+        restaurant.save(update_fields=["is_accepting_orders", "updated_at"])
+        log_platform_action(
+            request=request,
+            action=PlatformAuditLog.Action.ORDERS_PAUSED,
+            summary=f"Paused orders for '{restaurant.name}'",
+            restaurant=restaurant,
+        )
+        return Response(_enrich_restaurant(restaurant))
+
+    @action(detail=True, methods=["post"], url_path="resume-orders")
+    @transaction.atomic
+    def resume_orders(self, request, pk=None):
+        restaurant = get_object_or_404(Restaurant, pk=pk)
+        if not restaurant.is_active:
+            return Response(
+                {"detail": "Enable the restaurant before resuming orders."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        restaurant.is_accepting_orders = True
+        restaurant.save(update_fields=["is_accepting_orders", "updated_at"])
+        log_platform_action(
+            request=request,
+            action=PlatformAuditLog.Action.ORDERS_RESUMED,
+            summary=f"Resumed orders for '{restaurant.name}'",
+            restaurant=restaurant,
+        )
+        return Response(_enrich_restaurant(restaurant))
 
     @action(detail=True, methods=["post"], url_path="owners")
     @transaction.atomic
@@ -139,6 +340,7 @@ class PlatformRestaurantViewSet(viewsets.ViewSet):
         owner_email = data["owner_email"].lower().strip()
 
         user = User.objects.filter(email__iexact=owner_email).first()
+        password_reset = False
         if user is None:
             password = data.get("owner_password")
             if not password:
@@ -166,6 +368,7 @@ class PlatformRestaurantViewSet(viewsets.ViewSet):
                 )
             if data.get("owner_password"):
                 user.set_password(data["owner_password"])
+                password_reset = True
             user.role = User.Role.ADMIN
             user.is_superuser = False
             user.save()
@@ -184,11 +387,161 @@ class PlatformRestaurantViewSet(viewsets.ViewSet):
                 "is_active": True,
             },
         )
+        log_platform_action(
+            request=request,
+            action=(
+                PlatformAuditLog.Action.OWNER_PASSWORD_RESET
+                if password_reset
+                else PlatformAuditLog.Action.OWNER_ASSIGNED
+            ),
+            summary=f"Assigned owner {user.email} to '{restaurant.name}'",
+            restaurant=restaurant,
+            metadata={"owner_email": user.email, "password_reset": password_reset},
+        )
         return Response(
             {
                 "restaurant_id": restaurant.id,
                 "owner": {"id": user.id, "email": user.email},
                 "membership_role": membership.role,
+            }
+        )
+
+
+class PlatformOverviewView(APIView):
+    """Ops snapshot for the platform console home."""
+
+    permission_classes = [IsPlatformAdmin]
+
+    def get(self, request):
+        now = timezone.now()
+        day_ago = now - timedelta(hours=24)
+        week_ago = now - timedelta(days=7)
+
+        restaurants = Restaurant.objects.all()
+        total = restaurants.count()
+        active = restaurants.filter(is_active=True).count()
+        disabled = restaurants.filter(is_active=False).count()
+        paused = restaurants.filter(is_active=True, is_accepting_orders=False).count()
+
+        orders_24h = Order.objects.filter(placed_at__gte=day_ago)
+        revenue_24h = (
+            orders_24h.filter(status=Order.Status.DELIVERED).aggregate(s=Sum("total"))[
+                "s"
+            ]
+            or 0
+        )
+        active_orders = Order.objects.filter(
+            status__in=[
+                Order.Status.PENDING,
+                Order.Status.CONFIRMED,
+                Order.Status.PREPARING,
+                Order.Status.READY,
+                Order.Status.OUT_FOR_DELIVERY,
+            ]
+        ).count()
+
+        top = list(
+            Restaurant.objects.annotate(
+                order_count=Count(
+                    "orders",
+                    filter=Q(orders__placed_at__gte=week_ago),
+                )
+            )
+            .order_by("-order_count")[:5]
+            .values("id", "name", "slug", "is_active", "is_accepting_orders", "order_count")
+        )
+
+        attention = list(
+            restaurants.filter(
+                Q(is_active=False) | Q(is_accepting_orders=False)
+            ).values("id", "name", "slug", "is_active", "is_accepting_orders")[:10]
+        )
+
+        recent_audit = [
+            {
+                "id": row.id,
+                "action": row.action,
+                "summary": row.summary,
+                "restaurant_id": row.restaurant_id,
+                "restaurant_name": row.restaurant.name if row.restaurant else None,
+                "actor_email": row.actor.email if row.actor else None,
+                "created_at": row.created_at.isoformat(),
+            }
+            for row in PlatformAuditLog.objects.select_related(
+                "actor", "restaurant"
+            )[:12]
+        ]
+
+        return Response(
+            {
+                "generated_at": now.isoformat(),
+                "restaurants": {
+                    "total": total,
+                    "active": active,
+                    "disabled": disabled,
+                    "paused": paused,
+                },
+                "orders": {
+                    "active": active_orders,
+                    "last_24h": orders_24h.count(),
+                    "revenue_24h": float(revenue_24h),
+                },
+                "users": {
+                    "platform_admins": User.objects.filter(
+                        role=User.Role.PLATFORM_ADMIN
+                    ).count(),
+                    "staff_memberships": RestaurantMembership.objects.filter(
+                        is_active=True,
+                        role__in=[
+                            RestaurantMembership.Role.OWNER,
+                            RestaurantMembership.Role.ADMIN,
+                            RestaurantMembership.Role.KITCHEN,
+                            RestaurantMembership.Role.DELIVERY,
+                        ],
+                    ).count(),
+                    "customers": RestaurantMembership.objects.filter(
+                        is_active=True,
+                        role=RestaurantMembership.Role.CUSTOMER,
+                    ).count(),
+                },
+                "top_restaurants_7d": top,
+                "needs_attention": attention,
+                "recent_audit": recent_audit,
+            }
+        )
+
+
+class PlatformAuditListView(APIView):
+    permission_classes = [IsPlatformAdmin]
+
+    def get(self, request):
+        qs = PlatformAuditLog.objects.select_related("actor", "restaurant")
+        action = request.query_params.get("action")
+        restaurant_id = request.query_params.get("restaurant")
+        if action:
+            qs = qs.filter(action=action)
+        if restaurant_id:
+            qs = qs.filter(restaurant_id=restaurant_id)
+        limit = min(int(request.query_params.get("limit") or 100), 500)
+        rows = qs[:limit]
+        return Response(
+            {
+                "count": qs.count(),
+                "results": [
+                    {
+                        "id": row.id,
+                        "action": row.action,
+                        "action_display": row.get_action_display(),
+                        "summary": row.summary,
+                        "metadata": row.metadata,
+                        "ip_address": row.ip_address,
+                        "restaurant_id": row.restaurant_id,
+                        "restaurant_name": row.restaurant.name if row.restaurant else None,
+                        "actor_email": row.actor.email if row.actor else None,
+                        "created_at": row.created_at.isoformat(),
+                    }
+                    for row in rows
+                ],
             }
         )
 
@@ -201,5 +554,6 @@ class PlatformHealthView(APIView):
             {
                 "role": "platform_admin",
                 "restaurants": Restaurant.objects.count(),
+                "audit_events": PlatformAuditLog.objects.count(),
             }
         )

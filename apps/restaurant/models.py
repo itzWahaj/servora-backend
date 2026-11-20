@@ -69,3 +69,43 @@ class Restaurant(models.Model):
 
     def __str__(self):
         return self.name
+
+
+class PlatformAuditLog(models.Model):
+    """Immutable trail of platform-admin actions across tenants."""
+
+    class Action(models.TextChoices):
+        RESTAURANT_CREATED = "restaurant_created", "Restaurant created"
+        RESTAURANT_UPDATED = "restaurant_updated", "Restaurant updated"
+        RESTAURANT_ENABLED = "restaurant_enabled", "Restaurant enabled"
+        RESTAURANT_DISABLED = "restaurant_disabled", "Restaurant disabled"
+        ORDERS_PAUSED = "orders_paused", "Orders paused"
+        ORDERS_RESUMED = "orders_resumed", "Orders resumed"
+        OWNER_ASSIGNED = "owner_assigned", "Owner assigned"
+        OWNER_PASSWORD_RESET = "owner_password_reset", "Owner password reset"
+
+    actor = models.ForeignKey(
+        "accounts.User",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="platform_audit_logs",
+    )
+    restaurant = models.ForeignKey(
+        Restaurant,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="platform_audit_logs",
+    )
+    action = models.CharField(max_length=40, choices=Action.choices)
+    summary = models.CharField(max_length=255)
+    metadata = models.JSONField(default=dict, blank=True)
+    ip_address = models.GenericIPAddressField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+    def __str__(self):
+        return f"{self.action} @ {self.created_at:%Y-%m-%d %H:%M}"
