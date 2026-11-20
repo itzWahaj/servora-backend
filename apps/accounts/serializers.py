@@ -97,6 +97,16 @@ class AddressSerializer(serializers.ModelSerializer):
         )
         read_only_fields = ("id",)
 
+    def validate_latitude(self, value):
+        if value is None:
+            return value
+        return round(float(value), 6)
+
+    def validate_longitude(self, value):
+        if value is None:
+            return value
+        return round(float(value), 6)
+
     def create(self, validated_data):
         validated_data["user"] = self.context["request"].user
         return super().create(validated_data)

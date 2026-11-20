@@ -74,11 +74,11 @@ class GuestCheckoutView(APIView):
         lat = request.data.get("latitude")
         lng = request.data.get("longitude")
         try:
-            latitude = float(lat) if lat not in (None, "") else None
+            latitude = round(float(lat), 6) if lat not in (None, "") else None
         except (TypeError, ValueError):
             latitude = None
         try:
-            longitude = float(lng) if lng not in (None, "") else None
+            longitude = round(float(lng), 6) if lng not in (None, "") else None
         except (TypeError, ValueError):
             longitude = None
 
