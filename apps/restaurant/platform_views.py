@@ -472,6 +472,28 @@ class PlatformOverviewView(APIView):
             )[:12]
         ]
 
+        staff_memberships = RestaurantMembership.objects.filter(
+            is_active=True,
+            role__in=[
+                RestaurantMembership.Role.OWNER,
+                RestaurantMembership.Role.ADMIN,
+                RestaurantMembership.Role.KITCHEN,
+                RestaurantMembership.Role.DELIVERY,
+            ],
+        ).count()
+        customers = RestaurantMembership.objects.filter(
+            is_active=True,
+            role=RestaurantMembership.Role.CUSTOMER,
+        ).count()
+        platform_admins = User.objects.filter(
+            role=User.Role.PLATFORM_ADMIN
+        ).count()
+
+        healthy = restaurants.filter(
+            is_active=True, is_accepting_orders=True
+        ).count()
+        health_score = int(round((healthy / total) * 100)) if total else 100
+
         return Response(
             {
                 "generated_at": now.isoformat(),
@@ -480,6 +502,8 @@ class PlatformOverviewView(APIView):
                     "active": active,
                     "disabled": disabled,
                     "paused": paused,
+                    "healthy": healthy,
+                    "health_score": health_score,
                 },
                 "orders": {
                     "active": active_orders,
@@ -487,22 +511,14 @@ class PlatformOverviewView(APIView):
                     "revenue_24h": float(revenue_24h),
                 },
                 "users": {
-                    "platform_admins": User.objects.filter(
-                        role=User.Role.PLATFORM_ADMIN
-                    ).count(),
-                    "staff_memberships": RestaurantMembership.objects.filter(
-                        is_active=True,
-                        role__in=[
-                            RestaurantMembership.Role.OWNER,
-                            RestaurantMembership.Role.ADMIN,
-                            RestaurantMembership.Role.KITCHEN,
-                            RestaurantMembership.Role.DELIVERY,
-                        ],
-                    ).count(),
-                    "customers": RestaurantMembership.objects.filter(
-                        is_active=True,
-                        role=RestaurantMembership.Role.CUSTOMER,
-                    ).count(),
+                    "platform_admins": platform_admins,
+                    "staff_memberships": staff_memberships,
+                    "customers": customers,
+                    "total": staff_memberships + customers + platform_admins,
+                },
+                "glossary": {
+                    "pause": "Stops new customer orders. Staff can still log in and finish kitchen work.",
+                    "disable": "Turns the tenant off. Staff should not operate; treat as suspended.",
                 },
                 "top_restaurants_7d": top,
                 "needs_attention": attention,
