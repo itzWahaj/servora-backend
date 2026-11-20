@@ -149,7 +149,8 @@ class OrderItemCreateSerializer(serializers.Serializer):
     """Used when creating an order — references menu item by ID."""
     menu_item_id = serializers.IntegerField()
     quantity = serializers.IntegerField(min_value=1, default=1)
-    notes = serializers.CharField(required=False, default="")
+    # allow_blank: clients often send "" for unused notes
+    notes = serializers.CharField(required=False, allow_blank=True, default="")
     modifiers = OrderItemModifierCreateSerializer(many=True, required=False, default=[])
 
 
@@ -162,7 +163,9 @@ class OrderCreateSerializer(serializers.Serializer):
     restaurant_id = serializers.IntegerField()
     delivery_address_id = serializers.IntegerField(required=False, allow_null=True)
     order_type = serializers.ChoiceField(choices=Order.OrderType.choices)
-    special_instructions = serializers.CharField(required=False, default="")
+    special_instructions = serializers.CharField(
+        required=False, allow_blank=True, default=""
+    )
     tip_amount = serializers.DecimalField(
         max_digits=8, decimal_places=2, required=False, default=0
     )
