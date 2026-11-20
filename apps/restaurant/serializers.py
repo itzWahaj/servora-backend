@@ -15,7 +15,14 @@ class RestaurantSerializer(serializers.ModelSerializer):
             "min_order_amount", "delivery_radius_km",
             "estimated_delivery_minutes", "tax_rate", "digital_tax_rate",
         )
-        read_only_fields = ("id", "slug")
+        read_only_fields = (
+            "id",
+            "slug",
+            # APK is platform-admin only (POST /api/platform/restaurants/{id}/android-apk/)
+            "android_apk_url",
+            "android_app_version",
+            "android_package_name",
+        )
 
 
 class RestaurantPublicSerializer(serializers.ModelSerializer):
