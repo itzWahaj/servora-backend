@@ -17,13 +17,19 @@ class UserCreateSerializer(DjoserUserCreateSerializer):
         model = User
         fields = ("id", "email", "phone", "password", "full_name", "role")
 
+    def validate_role(self, value):
+        # Public signup is customers only; staff/owners are provisioned by platform/ops.
+        if value and value != User.Role.CUSTOMER:
+            raise serializers.ValidationError(
+                "Only customer self-registration is allowed."
+            )
+        return User.Role.CUSTOMER
+
     def perform_create(self, validated_data):
         full_name = validated_data.pop("full_name", "")
+        validated_data["role"] = User.Role.CUSTOMER
         user = super().perform_create(validated_data)
-        if user.role == User.Role.CUSTOMER:
-            CustomerProfile.objects.create(user=user, full_name=full_name)
-        else:
-            StaffProfile.objects.create(user=user, full_name=full_name)
+        CustomerProfile.objects.create(user=user, full_name=full_name)
         return user
 
 

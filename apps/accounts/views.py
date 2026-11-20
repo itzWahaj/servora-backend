@@ -71,43 +71,62 @@ class CustomerProfileViewSet(viewsets.GenericViewSet):
 
     @action(detail=False, methods=["get"])
     def directory(self, request):
-        """Admin-only customer directory with loyalty stats."""
-        if getattr(request.user, "role", None) != "admin":
-            return Response(
-                {"detail": "Admin only."},
-                status=status.HTTP_403_FORBIDDEN,
-            )
+        """Restaurant ops — customer directory for the active restaurant only."""
+        from collections import Counter
 
         from django.db.models import Sum, Count, Max
+
+        from rest_framework.exceptions import APIException
+
+        from apps.accounts.models import RestaurantMembership
+        from apps.accounts.tenancy import OPS_ROLES, resolve_restaurant
         from apps.orders.models import Order
 
-        profiles = CustomerProfile.objects.select_related("user").prefetch_related(
-            "user__favorites__menu_item",
-            "user__addresses",
+        try:
+            restaurant, _ = resolve_restaurant(request, required_roles=OPS_ROLES)
+        except APIException as exc:
+            return Response(
+                {"detail": exc.detail},
+                status=exc.status_code,
+            )
+
+        member_ids = RestaurantMembership.objects.filter(
+            restaurant=restaurant,
+            role=RestaurantMembership.Role.CUSTOMER,
+            is_active=True,
+        ).values_list("user_id", flat=True)
+
+        profiles = (
+            CustomerProfile.objects.filter(user_id__in=member_ids)
+            .select_related("user")
+            .prefetch_related("user__favorites__menu_item", "user__addresses")
         )
 
         rows = []
         for profile in profiles:
             user = profile.user
             delivered = Order.objects.filter(
-                customer=user, status=Order.Status.DELIVERED
+                customer=user,
+                restaurant=restaurant,
+                status=Order.Status.DELIVERED,
             )
             agg = delivered.aggregate(
                 spend=Sum("total"),
                 count=Count("id"),
                 last=Max("placed_at"),
             )
-            # Most ordered item name across all orders
-            from collections import Counter
-
             item_names = []
-            for order in Order.objects.filter(customer=user).prefetch_related("items"):
+            for order in Order.objects.filter(
+                customer=user, restaurant=restaurant
+            ).prefetch_related("items"):
                 for item in order.items.all():
                     item_names.extend([item.item_name] * item.quantity)
             favorite_item = (
                 Counter(item_names).most_common(1)[0][0] if item_names else "—"
             )
-            default_addr = user.addresses.filter(is_default=True).first() or user.addresses.first()
+            default_addr = (
+                user.addresses.filter(is_default=True).first() or user.addresses.first()
+            )
             address = ""
             if default_addr:
                 address = f"{default_addr.address_line_1}, {default_addr.city}"
@@ -121,11 +140,14 @@ class CustomerProfileViewSet(viewsets.GenericViewSet):
                     "orders_count": agg["count"] or 0,
                     "lifetime_spend": float(agg["spend"] or 0),
                     "loyalty_points": profile.loyalty_points,
-                    "tier": profile.loyalty_tier,
-                    "favorites_count": user.favorites.count(),
+                    "tier": profile.loyalty_tier_for(restaurant.id),
+                    "favorites_count": user.favorites.filter(
+                        menu_item__category__restaurant=restaurant
+                    ).count(),
                     "favorite_item": favorite_item,
                     "last_order": agg["last"].isoformat() if agg["last"] else "",
                     "address": address,
+                    "restaurant_id": restaurant.id,
                 }
             )
 

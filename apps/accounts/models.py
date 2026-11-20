@@ -7,17 +7,22 @@ from .managers import UserManager
 class User(AbstractBaseUser, PermissionsMixin):
     """
     Custom user model using email as the primary identifier.
-    Supports three roles: customer, admin, and staff.
+
+    Global roles:
+    - platform_admin: provisions restaurants (no tenant membership)
+    - customer / admin / staff: thin global labels; restaurant access is via
+      RestaurantMembership
     """
 
     class Role(models.TextChoices):
+        PLATFORM_ADMIN = "platform_admin", "Platform Admin"
         CUSTOMER = "customer", "Customer"
         ADMIN = "admin", "Admin"
         STAFF = "staff", "Staff"
 
     email = models.EmailField(unique=True, db_index=True)
     phone = models.CharField(max_length=20, unique=True, blank=True, null=True, db_index=True)
-    role = models.CharField(max_length=10, choices=Role.choices, default=Role.CUSTOMER)
+    role = models.CharField(max_length=20, choices=Role.choices, default=Role.CUSTOMER)
     is_active = models.BooleanField(default=True)
     is_staff = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)
@@ -35,6 +40,10 @@ class User(AbstractBaseUser, PermissionsMixin):
 
     def __str__(self):
         return self.email
+
+    @property
+    def is_platform_admin(self):
+        return self.role == self.Role.PLATFORM_ADMIN
 
     @property
     def is_admin_user(self):
@@ -58,14 +67,16 @@ class CustomerProfile(models.Model):
     def __str__(self):
         return f"{self.full_name} ({self.user.email})"
 
-    @property
-    def loyalty_tier(self):
-        """Tier from delivered-order count (synced via loyalty_points / orders)."""
+    def loyalty_tier_for(self, restaurant_id=None):
+        """Tier from delivered-order count, optionally scoped to a restaurant."""
         from apps.orders.models import Order
 
-        delivered = Order.objects.filter(
+        qs = Order.objects.filter(
             customer=self.user, status=Order.Status.DELIVERED
-        ).count()
+        )
+        if restaurant_id is not None:
+            qs = qs.filter(restaurant_id=restaurant_id)
+        delivered = qs.count()
         if delivered >= 20:
             return "VIP Gold"
         if delivered >= 10:
@@ -73,6 +84,11 @@ class CustomerProfile(models.Model):
         if delivered >= 3:
             return "Silver"
         return "Member"
+
+    @property
+    def loyalty_tier(self):
+        """Tier from delivered-order count across all restaurants."""
+        return self.loyalty_tier_for()
 
     def award_order_points(self, order_total):
         """+1 point per Rs. 100 of delivered order total."""
@@ -151,3 +167,43 @@ class Address(models.Model):
         if self.is_default:
             Address.objects.filter(user=self.user, is_default=True).update(is_default=False)
         super().save(*args, **kwargs)
+
+
+class RestaurantMembership(models.Model):
+    """
+    Links a user to a restaurant with a tenant role.
+    Platform admins intentionally have no memberships.
+    """
+
+    class Role(models.TextChoices):
+        OWNER = "owner", "Owner"
+        ADMIN = "admin", "Admin"
+        KITCHEN = "kitchen", "Kitchen"
+        DELIVERY = "delivery", "Delivery"
+        CUSTOMER = "customer", "Customer"
+
+    user = models.ForeignKey(
+        User,
+        on_delete=models.CASCADE,
+        related_name="memberships",
+    )
+    restaurant = models.ForeignKey(
+        "restaurant.Restaurant",
+        on_delete=models.CASCADE,
+        related_name="memberships",
+    )
+    role = models.CharField(max_length=20, choices=Role.choices)
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        unique_together = ("user", "restaurant")
+        ordering = ["restaurant_id", "role"]
+        indexes = [
+            models.Index(fields=["restaurant", "role"]),
+            models.Index(fields=["user", "is_active"]),
+        ]
+
+    def __str__(self):
+        return f"{self.user.email} @ {self.restaurant_id} ({self.role})"

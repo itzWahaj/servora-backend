@@ -24,6 +24,7 @@ urlpatterns = [
 
     # App endpoints
     path("api/accounts/", include("apps.accounts.urls")),
+    path("api/platform/", include("apps.restaurant.platform_urls")),
     path("api/restaurant/", include("apps.restaurant.urls")),
     path("api/menu/", include("apps.menu.urls")),
     path("api/orders/", include("apps.orders.urls")),

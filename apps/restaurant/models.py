@@ -3,22 +3,16 @@ from django.db import models
 
 class Restaurant(models.Model):
     """
-    Restaurant profile — settings, delivery config, operating hours.
-    For an MVP this is a single-restaurant app, but the model supports multi-tenant.
+    Tenant restaurant profile — settings, delivery config, operating hours.
+    Each row is an isolated white-label tenant.
     """
 
     name = models.CharField(max_length=200)
     slug = models.SlugField(unique=True)
     description = models.TextField(blank=True, default="")
-    phone = models.CharField(
-        max_length=64,
-        default="+92 322 6700396 / +92 332 1600507",
-    )
-    email = models.EmailField(blank=True, default="thefoodieslounge1@gmail.com")
-    address = models.CharField(
-        max_length=500,
-        default="Main D Ground Near Baba Tikka, Faisalabad, Pakistan, 38000",
-    )
+    phone = models.CharField(max_length=64, blank=True, default="")
+    email = models.EmailField(blank=True, default="")
+    address = models.CharField(max_length=500, blank=True, default="")
     website = models.URLField(
         blank=True,
         default="",
@@ -26,17 +20,17 @@ class Restaurant(models.Model):
     )
     facebook_url = models.URLField(
         blank=True,
-        default="https://www.facebook.com/thefoodieslounge/",
+        default="",
         help_text="Official Facebook page",
     )
     instagram_url = models.URLField(
         blank=True,
-        default="https://www.instagram.com/thefoodieslounge/",
+        default="",
         help_text="Official Instagram profile",
     )
     maps_url = models.URLField(
         blank=True,
-        default="https://maps.app.goo.gl/ftQdHcoZFtX1iciy5",
+        default="",
         help_text="Google Maps location link",
     )
     logo_url = models.URLField(blank=True, default="")

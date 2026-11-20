@@ -28,9 +28,24 @@ class PaymentViewSet(viewsets.GenericViewSet):
     permission_classes = [permissions.IsAuthenticated]
 
     def get_queryset(self):
-        if self.request.user.role == "admin":
-            return Payment.objects.all()
-        return Payment.objects.filter(order__customer=self.request.user)
+        from apps.accounts.tenancy import (
+            KANBAN_ROLES,
+            active_memberships,
+            is_platform_admin,
+            resolve_restaurant,
+        )
+
+        user = self.request.user
+        if is_platform_admin(user):
+            return Payment.objects.none()
+
+        staff_ms = active_memberships(user).filter(role__in=KANBAN_ROLES)
+        if staff_ms.exists():
+            restaurant, _ = resolve_restaurant(
+                self.request, required_roles=KANBAN_ROLES
+            )
+            return Payment.objects.filter(order__restaurant=restaurant)
+        return Payment.objects.filter(order__customer=user)
 
     @action(detail=False, methods=["post"])
     def initiate(self, request):

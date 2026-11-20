@@ -42,20 +42,14 @@ DEFAULT_RESTAURANT = {
 
 
 def get_or_create_restaurant() -> Restaurant:
-    restaurant, created = Restaurant.objects.get_or_create(
+    """
+    Seed/cutover helper for the original Foodie's Lounge tenant only.
+    Do not use this in write paths for multi-tenant catalog sync.
+    """
+    restaurant, _created = Restaurant.objects.get_or_create(
         slug=DEFAULT_RESTAURANT["slug"],
         defaults=DEFAULT_RESTAURANT,
     )
-    if not created:
-        # Keep contact details in sync with brand defaults when empty-ish
-        updates = {}
-        for key in ("phone", "email", "address", "website", "name"):
-            if not getattr(restaurant, key):
-                updates[key] = DEFAULT_RESTAURANT[key]
-        if updates:
-            for k, v in updates.items():
-                setattr(restaurant, k, v)
-            restaurant.save(update_fields=list(updates.keys()) + ["updated_at"])
     return restaurant
 
 
@@ -98,7 +92,8 @@ def sync_catalog(categories_data: list, menu_items_data: list, restaurant: Resta
     Replace the restaurant menu from a flat catalog payload.
     Preserves client IDs when provided so admin/mobile stay in sync.
     """
-    restaurant = restaurant or get_or_create_restaurant()
+    if restaurant is None:
+        raise ValueError("restaurant is required for catalog sync")
 
     # Wipe existing menu for this restaurant (cascade deletes items/modifiers)
     Category.objects.filter(restaurant=restaurant).delete()

@@ -1,7 +1,14 @@
 from django.contrib import admin
 from django.contrib.auth.admin import UserAdmin as BaseUserAdmin
 
-from .models import User, CustomerProfile, StaffProfile, Address, FavoriteItem
+from .models import (
+    User,
+    CustomerProfile,
+    StaffProfile,
+    Address,
+    FavoriteItem,
+    RestaurantMembership,
+)
 
 
 @admin.register(User)
@@ -45,3 +52,11 @@ class StaffProfileAdmin(admin.ModelAdmin):
 class AddressAdmin(admin.ModelAdmin):
     list_display = ("user", "label", "address_line_1", "city", "is_default")
     list_filter = ("label", "city", "is_default")
+
+
+@admin.register(RestaurantMembership)
+class RestaurantMembershipAdmin(admin.ModelAdmin):
+    list_display = ("user", "restaurant", "role", "is_active", "created_at")
+    list_filter = ("role", "is_active", "restaurant")
+    search_fields = ("user__email", "restaurant__name", "restaurant__slug")
+    raw_id_fields = ("user", "restaurant")

@@ -6,11 +6,15 @@ from django.core.files.storage import default_storage
 from django.utils.text import get_valid_filename
 from rest_framework import viewsets, permissions, status
 from rest_framework.decorators import action, api_view, parser_classes, permission_classes
+from rest_framework.exceptions import NotFound, ValidationError
 from rest_framework.parsers import FormParser, MultiPartParser
 from rest_framework.response import Response
 
-from apps.restaurant.views import IsAdminOrReadOnly
-from .catalog import build_catalog_response, get_or_create_restaurant, sync_catalog
+from apps.accounts.permissions import IsAdminOrReadOnly, IsStaffOrAdmin
+from apps.accounts.tenancy import OPS_ROLES, resolve_restaurant
+from apps.restaurant.models import Restaurant
+
+from .catalog import build_catalog_response, sync_catalog
 from .models import Category, MenuItem, ItemModifier
 from .serializers import (
     CategorySerializer,
@@ -29,18 +33,6 @@ ALLOWED_IMAGE_TYPES = {
     "image/gif",
 }
 MAX_UPLOAD_BYTES = 8 * 1024 * 1024  # 8 MB
-
-
-class IsStaffOrAdmin(permissions.BasePermission):
-    """Staff console users may upload media."""
-
-    def has_permission(self, request, view):
-        user = request.user
-        if not user or not user.is_authenticated:
-            return False
-        if getattr(user, "is_superuser", False) or getattr(user, "is_staff", False):
-            return True
-        return getattr(user, "role", None) in ("admin", "staff")
 
 
 @api_view(["POST"])
@@ -75,7 +67,6 @@ def upload_menu_image(request):
     url = default_storage.url(saved)
 
     if url.startswith("/"):
-        # Prefer public VPS URL when behind the Vercel proxy
         public = (getattr(settings, "PUBLIC_BASE_URL", None) or "").rstrip("/")
         if public:
             url = f"{public}{url}"
@@ -91,31 +82,81 @@ def _dev_or_admin_readonly():
     return [IsAdminOrReadOnly()]
 
 
-class CategoryViewSet(viewsets.ModelViewSet):
-    """CRUD for menu categories."""
+def _resolve_public_or_staff_restaurant(request):
+    """
+    Reads: any client may load a restaurant catalog via ?restaurant= / header.
+    Writes: must use an ops membership for that restaurant (handled by callers).
+    """
+    rid = request.query_params.get("restaurant") or request.query_params.get(
+        "restaurant_id"
+    )
+    header = request.headers.get("X-Restaurant-Id")
+    raw = rid or header
+    if raw:
+        try:
+            return Restaurant.objects.get(pk=int(raw), is_active=True)
+        except (Restaurant.DoesNotExist, TypeError, ValueError):
+            raise NotFound("Restaurant not found.")
 
-    queryset = Category.objects.all()
+    if request.user.is_authenticated:
+        from apps.accounts.tenancy import active_memberships
+
+        if active_memberships(request.user).filter(role__in=OPS_ROLES).exists():
+            restaurant, _ = resolve_restaurant(request, required_roles=OPS_ROLES)
+            return restaurant
+
+    raise ValidationError(
+        {"detail": "restaurant id is required (query ?restaurant= or X-Restaurant-Id)."}
+    )
+
+
+class CategoryViewSet(viewsets.ModelViewSet):
+    """CRUD for menu categories — scoped per restaurant."""
+
     lookup_field = "slug"
     filterset_fields = ["restaurant", "is_active"]
 
     def get_permissions(self):
         return _dev_or_admin_readonly()
 
+    def get_queryset(self):
+        qs = Category.objects.all()
+        rid = self.request.query_params.get("restaurant")
+        header = self.request.headers.get("X-Restaurant-Id")
+        raw = rid or header
+        if raw:
+            try:
+                qs = qs.filter(restaurant_id=int(raw))
+            except (TypeError, ValueError):
+                qs = qs.none()
+        elif self.request.user.is_authenticated:
+            from apps.accounts.tenancy import active_memberships
+
+            if active_memberships(self.request.user).filter(role__in=OPS_ROLES).exists():
+                restaurant, _ = resolve_restaurant(
+                    self.request, required_roles=OPS_ROLES
+                )
+                qs = qs.filter(restaurant=restaurant)
+        return qs
+
     def get_serializer_class(self):
         if self.action == "retrieve":
             return CategoryWithItemsSerializer
         return CategorySerializer
+
+    def perform_create(self, serializer):
+        restaurant, _ = resolve_restaurant(self.request, required_roles=OPS_ROLES)
+        serializer.save(restaurant=restaurant)
 
     @action(detail=False, methods=["get", "put"], url_path="catalog")
     def catalog(self, request):
         """
         Flat catalog for admin + mobile:
         GET  → { categories, menuItems, updatedAt }
-        PUT  → replace full menu from same shape
+        PUT  → replace full menu for the active restaurant
         """
-        restaurant = get_or_create_restaurant()
-
         if request.method == "PUT":
+            restaurant, _ = resolve_restaurant(request, required_roles=OPS_ROLES)
             body = request.data or {}
             categories = body.get("categories")
             menu_items = body.get("menuItems")
@@ -127,22 +168,18 @@ class CategoryViewSet(viewsets.ModelViewSet):
             catalog = sync_catalog(categories, menu_items, restaurant=restaurant)
             return Response(catalog)
 
+        restaurant = _resolve_public_or_staff_restaurant(request)
         include_unavailable = request.query_params.get("all") == "1"
-        # Admin always wants the full set; mobile passes nothing → available only
-        # but for simplicity both can use all=1. Default: include unavailable in DEBUG.
-        if include_unavailable or settings.DEBUG:
+        if include_unavailable or (
+            settings.DEBUG
+            and request.user.is_authenticated
+            and active_ops(request)
+        ):
             include_unavailable = True
-
-        restaurant_id = request.query_params.get("restaurant")
-        target = restaurant
-        if restaurant_id:
-            from apps.restaurant.models import Restaurant
-
-            target = Restaurant.objects.filter(pk=restaurant_id).first() or restaurant
 
         return Response(
             build_catalog_response(
-                target,
+                restaurant,
                 include_unavailable=include_unavailable,
                 request=request,
             )
@@ -150,16 +187,22 @@ class CategoryViewSet(viewsets.ModelViewSet):
 
     @action(detail=False, methods=["get"])
     def full_menu(self, request):
-        """Return all active categories with their items — nested format."""
-        restaurant_id = request.query_params.get("restaurant")
-        categories = Category.objects.filter(is_active=True)
-        if restaurant_id:
-            categories = categories.filter(restaurant_id=restaurant_id)
-        categories = categories.prefetch_related("items__modifiers")
+        """Return active categories with items for one restaurant."""
+        restaurant = _resolve_public_or_staff_restaurant(request)
+        categories = (
+            Category.objects.filter(is_active=True, restaurant=restaurant)
+            .prefetch_related("items__modifiers")
+        )
         serializer = CategoryWithItemsSerializer(
             categories, many=True, context={"request": request}
         )
         return Response(serializer.data)
+
+
+def active_ops(request) -> bool:
+    from apps.accounts.tenancy import active_memberships
+
+    return active_memberships(request.user).filter(role__in=OPS_ROLES).exists()
 
 
 class MenuItemViewSet(viewsets.ModelViewSet):
@@ -173,15 +216,36 @@ class MenuItemViewSet(viewsets.ModelViewSet):
     def get_permissions(self):
         return _dev_or_admin_readonly()
 
+    def _restaurant_id_filter(self):
+        rid = self.request.query_params.get("restaurant")
+        header = self.request.headers.get("X-Restaurant-Id")
+        raw = rid or header
+        if raw:
+            try:
+                return int(raw)
+            except (TypeError, ValueError):
+                return None
+        if self.request.user.is_authenticated and active_ops(self.request):
+            restaurant, _ = resolve_restaurant(self.request, required_roles=OPS_ROLES)
+            return restaurant.id
+        return None
+
     def get_queryset(self):
         qs = MenuItem.objects.select_related("category").prefetch_related(
             "modifiers", "images"
         )
+        restaurant_id = self._restaurant_id_filter()
+        if restaurant_id is not None:
+            qs = qs.filter(category__restaurant_id=restaurant_id)
+        elif self.action in ("list", "search"):
+            # Refuse unscoped lists in production multi-tenant mode
+            if not settings.DEBUG:
+                qs = qs.none()
+
         if settings.DEBUG:
             return qs
         if not (
-            self.request.user.is_authenticated
-            and getattr(self.request.user, "role", None) == "admin"
+            self.request.user.is_authenticated and active_ops(self.request)
         ):
             qs = qs.filter(is_available=True, category__is_active=True)
         return qs
@@ -200,9 +264,20 @@ class MenuItemViewSet(viewsets.ModelViewSet):
         if not query or len(query) < 2:
             return Response([])
 
+        restaurant_id = self._restaurant_id_filter()
+        if restaurant_id is None and not settings.DEBUG:
+            return Response(
+                {"detail": "restaurant id is required."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        results = MenuItem.objects.filter(
+            is_available=True, category__is_active=True
+        )
+        if restaurant_id is not None:
+            results = results.filter(category__restaurant_id=restaurant_id)
         results = (
-            MenuItem.objects.filter(is_available=True, category__is_active=True)
-            .annotate(similarity=TrigramSimilarity("name", query))
+            results.annotate(similarity=TrigramSimilarity("name", query))
             .filter(similarity__gt=0.1)
             .order_by("-similarity")[:20]
         )
@@ -213,7 +288,8 @@ class MenuItemViewSet(viewsets.ModelViewSet):
 
     @action(detail=True, methods=["post"])
     def toggle_availability(self, request, pk=None):
-        """Quick toggle for item availability (admin)."""
+        """Quick toggle for item availability (ops staff)."""
+        resolve_restaurant(request, required_roles=OPS_ROLES)
         item = self.get_object()
         item.is_available = not item.is_available
         item.save(update_fields=["is_available"])
@@ -232,4 +308,5 @@ class ItemModifierViewSet(viewsets.ModelViewSet):
         return ItemModifier.objects.filter(menu_item_id=self.kwargs.get("item_pk"))
 
     def perform_create(self, serializer):
+        resolve_restaurant(self.request, required_roles=OPS_ROLES)
         serializer.save(menu_item_id=self.kwargs.get("item_pk"))

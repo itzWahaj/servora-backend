@@ -177,30 +177,86 @@ class OrderCreateSerializer(serializers.Serializer):
     )
     items = OrderItemCreateSerializer(many=True, min_length=1)
 
+    def validate(self, attrs):
+        from apps.accounts.tenancy import ensure_customer_membership
+        from apps.restaurant.models import Restaurant
+
+        restaurant_id = attrs["restaurant_id"]
+        try:
+            restaurant = Restaurant.objects.get(pk=restaurant_id, is_active=True)
+        except Restaurant.DoesNotExist:
+            raise serializers.ValidationError(
+                {"restaurant_id": "Restaurant not found or inactive."}
+            )
+        if not restaurant.is_accepting_orders:
+            raise serializers.ValidationError(
+                {"restaurant_id": "Restaurant is not accepting orders."}
+            )
+
+        for item_data in attrs["items"]:
+            try:
+                menu_item = MenuItem.objects.select_related("category").get(
+                    id=item_data["menu_item_id"]
+                )
+            except MenuItem.DoesNotExist:
+                raise serializers.ValidationError(
+                    {"items": f"Menu item {item_data['menu_item_id']} not found."}
+                )
+            if menu_item.category.restaurant_id != restaurant_id:
+                raise serializers.ValidationError(
+                    {
+                        "items": (
+                            f"Menu item {menu_item.id} does not belong to "
+                            f"restaurant {restaurant_id}."
+                        )
+                    }
+                )
+            for mod_data in item_data.get("modifiers", []):
+                try:
+                    modifier = ItemModifier.objects.select_related("menu_item").get(
+                        id=mod_data["modifier_id"]
+                    )
+                except ItemModifier.DoesNotExist:
+                    raise serializers.ValidationError(
+                        {"items": f"Modifier {mod_data['modifier_id']} not found."}
+                    )
+                if modifier.menu_item_id != menu_item.id:
+                    raise serializers.ValidationError(
+                        {
+                            "items": (
+                                f"Modifier {modifier.id} does not belong to "
+                                f"menu item {menu_item.id}."
+                            )
+                        }
+                    )
+
+        attrs["_restaurant"] = restaurant
+        user = self.context["request"].user
+        ensure_customer_membership(user, restaurant)
+        return attrs
+
     @transaction.atomic
     def create(self, validated_data):
         user = self.context["request"].user
         items_data = validated_data.pop("items")
         tip_amount = validated_data.get("tip_amount") or 0
+        restaurant = validated_data.pop("_restaurant")
 
-        # Create the order
         order = Order.objects.create(
             customer=user,
-            restaurant_id=validated_data["restaurant_id"],
+            restaurant=restaurant,
             delivery_address_id=validated_data.get("delivery_address_id"),
             order_type=validated_data["order_type"],
             special_instructions=validated_data.get("special_instructions", ""),
             tip_amount=tip_amount,
-            delivery_fee=0,  # Will be set from restaurant settings
+            delivery_fee=0,
         )
 
-        # Set delivery fee from restaurant
         if order.order_type == Order.OrderType.DELIVERY:
             order.delivery_fee = order.restaurant.delivery_fee
         else:
-            order.tip_amount = 0  # tips are delivery-only
+            order.tip_amount = 0
 
-        # Create order items with snapshots
         for item_data in items_data:
             menu_item = MenuItem.objects.get(id=item_data["menu_item_id"])
             order_item = OrderItem.objects.create(
@@ -210,10 +266,9 @@ class OrderCreateSerializer(serializers.Serializer):
                 unit_price=menu_item.price,
                 quantity=item_data["quantity"],
                 notes=item_data.get("notes", ""),
-                total_price=0,  # Will be calculated
+                total_price=0,
             )
 
-            # Create modifier snapshots
             modifier_adjustment = 0
             for mod_data in item_data.get("modifiers", []):
                 modifier = ItemModifier.objects.get(id=mod_data["modifier_id"])
@@ -226,11 +281,11 @@ class OrderCreateSerializer(serializers.Serializer):
                 )
                 modifier_adjustment += modifier.price_adjustment
 
-            # Calculate item total
-            order_item.total_price = (menu_item.price + modifier_adjustment) * item_data["quantity"]
+            order_item.total_price = (
+                menu_item.price + modifier_adjustment
+            ) * item_data["quantity"]
             order_item.save(update_fields=["total_price"])
 
-        # Calculate order totals
         order.calculate_totals()
         return order
 

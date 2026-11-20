@@ -2,6 +2,14 @@ from rest_framework import viewsets, permissions, status
 from rest_framework.decorators import action
 from rest_framework.response import Response
 
+from apps.accounts.permissions import IsOrderOwnerOrRestaurantStaff
+from apps.accounts.tenancy import (
+    KANBAN_ROLES,
+    get_membership,
+    is_platform_admin,
+    resolve_restaurant,
+)
+
 from .models import Order, OrderRating
 from .serializers import (
     OrderSerializer,
@@ -13,25 +21,15 @@ from .serializers import (
 from .services import broadcast_order_event, maybe_cancel_stale_orders
 
 
-class IsOwnerOrAdmin(permissions.BasePermission):
-    """Customers see their own orders; admin sees all."""
-
-    def has_object_permission(self, request, view, obj):
-        if request.user.role == "admin":
-            return True
-        return obj.customer == request.user
-
-
 class OrderViewSet(viewsets.ModelViewSet):
     """
     Customers: create orders, view own order history.
-    Admin: view all orders, update status.
+    Restaurant staff: view/update orders for their restaurant only.
     """
 
-    permission_classes = [permissions.IsAuthenticated, IsOwnerOrAdmin]
+    permission_classes = [permissions.IsAuthenticated, IsOrderOwnerOrRestaurantStaff]
 
     def get_queryset(self):
-        # Drop active tickets that sat open longer than 24h
         maybe_cancel_stale_orders()
 
         qs = Order.objects.select_related(
@@ -45,13 +43,24 @@ class OrderViewSet(viewsets.ModelViewSet):
         )
         qs = qs.prefetch_related("items__modifiers")
 
-        if self.request.user.role == "admin":
-            # Admin can filter by status
+        user = self.request.user
+        if is_platform_admin(user):
+            return qs.none()
+
+        from apps.accounts.tenancy import active_memberships
+
+        staff_ms = active_memberships(user).filter(role__in=KANBAN_ROLES)
+        if staff_ms.exists():
+            restaurant, membership = resolve_restaurant(
+                self.request, required_roles=KANBAN_ROLES
+            )
+            qs = qs.filter(restaurant_id=restaurant.id)
             status_filter = self.request.query_params.get("status")
             if status_filter:
                 qs = qs.filter(status=status_filter)
             return qs
-        return qs.filter(customer=self.request.user)
+
+        return qs.filter(customer=user)
 
     def get_serializer_class(self):
         if self.action == "list":
@@ -62,12 +71,28 @@ class OrderViewSet(viewsets.ModelViewSet):
 
     def create(self, request, *args, **kwargs):
         """Create order and return the full OrderSerializer payload (not create input)."""
+        if is_platform_admin(request.user):
+            return Response(
+                {"detail": "Platform admins cannot place orders."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         order = serializer.save()
         self._broadcast_order_event(order, "new_order")
-        # Re-fetch with relations for nested customer / address / payment
-        order = self.get_queryset().get(pk=order.pk)
+        order = (
+            Order.objects.select_related(
+                "restaurant",
+                "customer",
+                "customer__customer_profile",
+                "customer__staff_profile",
+                "delivery_address",
+                "payment",
+                "rating",
+            )
+            .prefetch_related("items__modifiers")
+            .get(pk=order.pk)
+        )
         return Response(
             OrderSerializer(order).data,
             status=status.HTTP_201_CREATED,
@@ -75,8 +100,14 @@ class OrderViewSet(viewsets.ModelViewSet):
 
     @action(detail=True, methods=["patch"])
     def update_status(self, request, pk=None):
-        """Admin endpoint to update order status and broadcast via WebSocket."""
+        """Staff endpoint to update order status and broadcast via WebSocket."""
         order = self.get_object()
+        membership = get_membership(request.user, order.restaurant_id)
+        if not membership or membership.role not in KANBAN_ROLES:
+            return Response(
+                {"detail": "Not allowed."}, status=status.HTTP_403_FORBIDDEN
+            )
+
         serializer = OrderStatusUpdateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
 
@@ -88,7 +119,6 @@ class OrderViewSet(viewsets.ModelViewSet):
             order.estimated_delivery = estimated
             order.save(update_fields=["estimated_delivery"])
 
-        # Broadcast to both admin and customer
         broadcast_order_event(order, "order_status_update")
 
         return Response(OrderSerializer(order).data)
@@ -109,9 +139,11 @@ class OrderViewSet(viewsets.ModelViewSet):
 
     @action(detail=True, methods=["post"])
     def rate(self, request, pk=None):
-        """Customer rates a delivered / cancelled-closed order (once)."""
+        """Customer rates a delivered order (once)."""
         order = self.get_object()
-        if order.customer_id != request.user.id and request.user.role != "admin":
+        membership = get_membership(request.user, order.restaurant_id)
+        is_staff = bool(membership and membership.role in KANBAN_ROLES)
+        if order.customer_id != request.user.id and not is_staff:
             return Response(
                 {"detail": "Not allowed."}, status=status.HTTP_403_FORBIDDEN
             )
@@ -139,5 +171,4 @@ class OrderViewSet(viewsets.ModelViewSet):
         )
 
     def _broadcast_order_event(self, order, event_type):
-        """Send order update to WebSocket channels."""
         broadcast_order_event(order, event_type)
