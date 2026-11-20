@@ -49,6 +49,12 @@ class OrderAddressNestedSerializer(serializers.Serializer):
     address_line_1 = serializers.CharField()
     address_line_2 = serializers.CharField(allow_blank=True)
     city = serializers.CharField()
+    latitude = serializers.DecimalField(
+        max_digits=9, decimal_places=6, allow_null=True, required=False
+    )
+    longitude = serializers.DecimalField(
+        max_digits=9, decimal_places=6, allow_null=True, required=False
+    )
 
 
 class OrderSerializer(serializers.ModelSerializer):

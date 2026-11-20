@@ -87,7 +87,7 @@ def send_order_status_notification(order_id, new_status):
         Order.Status.READY: "Your order is ready! 📦",
         Order.Status.OUT_FOR_DELIVERY: "Your order is on the way! 🛵",
         Order.Status.DELIVERED: "Your order has been delivered! Enjoy! 🎊",
-        Order.Status.CANCELLED: "Your order has been cancelled. 😔",
+        Order.Status.CANCELLED: "Your order has been cancelled.",
     }
 
     try:

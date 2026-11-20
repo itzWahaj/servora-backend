@@ -257,6 +257,14 @@ CELERY_ACCEPT_CONTENT = ["json"]
 CELERY_TASK_SERIALIZER = "json"
 CELERY_RESULT_SERIALIZER = "json"
 CELERY_TIMEZONE = "Asia/Karachi"
+CELERY_BEAT_SCHEDULE = {
+    # Active orders older than 24h are cancelled automatically
+    "cancel-stale-orders-hourly": {
+        "task": "orders.cancel_stale_orders",
+        "schedule": 60 * 60,  # every hour
+        "kwargs": {"older_than_hours": 24},
+    },
+}
 
 # --------------------------------------------------------------------------
 # Redis (for cart storage)

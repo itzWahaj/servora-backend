@@ -1,8 +1,6 @@
 from rest_framework import viewsets, permissions, status
 from rest_framework.decorators import action
 from rest_framework.response import Response
-from channels.layers import get_channel_layer
-from asgiref.sync import async_to_sync
 
 from .models import Order, OrderRating
 from .serializers import (
@@ -12,6 +10,7 @@ from .serializers import (
     OrderStatusUpdateSerializer,
     OrderRatingSerializer,
 )
+from .services import broadcast_order_event, maybe_cancel_stale_orders
 
 
 class IsOwnerOrAdmin(permissions.BasePermission):
@@ -32,6 +31,9 @@ class OrderViewSet(viewsets.ModelViewSet):
     permission_classes = [permissions.IsAuthenticated, IsOwnerOrAdmin]
 
     def get_queryset(self):
+        # Drop active tickets that sat open longer than 24h
+        maybe_cancel_stale_orders()
+
         qs = Order.objects.select_related(
             "restaurant",
             "customer",
@@ -87,7 +89,7 @@ class OrderViewSet(viewsets.ModelViewSet):
             order.save(update_fields=["estimated_delivery"])
 
         # Broadcast to both admin and customer
-        self._broadcast_order_event(order, "order_status_update")
+        broadcast_order_event(order, "order_status_update")
 
         return Response(OrderSerializer(order).data)
 
@@ -138,25 +140,4 @@ class OrderViewSet(viewsets.ModelViewSet):
 
     def _broadcast_order_event(self, order, event_type):
         """Send order update to WebSocket channels."""
-        channel_layer = get_channel_layer()
-        order_data = OrderSerializer(order).data
-
-        # Broadcast to restaurant admin group
-        async_to_sync(channel_layer.group_send)(
-            f"orders_restaurant_{order.restaurant_id}",
-            {
-                "type": "order.event",
-                "event": event_type,
-                "order": order_data,
-            },
-        )
-
-        # Broadcast to customer's personal channel
-        async_to_sync(channel_layer.group_send)(
-            f"orders_customer_{order.customer_id}",
-            {
-                "type": "order.event",
-                "event": event_type,
-                "order": order_data,
-            },
-        )
+        broadcast_order_event(order, event_type)
