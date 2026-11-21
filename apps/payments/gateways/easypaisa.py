@@ -1,13 +1,12 @@
 """
 EasyPaisa payment gateway integration.
 Docs: https://easypay.easypaisa.com.pk/
+Store credentials come from RestaurantPaymentSettings; API URLs from env.
 """
 
 import hashlib
 import os
 from datetime import datetime
-
-import requests
 
 from .base import BasePaymentGateway
 
@@ -15,9 +14,9 @@ from .base import BasePaymentGateway
 class EasyPaisaGateway(BasePaymentGateway):
     """EasyPaisa Mobile Account payment gateway."""
 
-    def __init__(self):
-        self.store_id = os.getenv("EASYPAISA_STORE_ID", "")
-        self.hash_key = os.getenv("EASYPAISA_HASH_KEY", "")
+    def __init__(self, payment_settings):
+        self.store_id = (payment_settings.easypaisa_store_id or "").strip()
+        self.hash_key = (payment_settings.easypaisa_hash_key or "").strip()
         self.base_url = os.getenv(
             "EASYPAISA_API_URL",
             "https://easypay.easypaisa.com.pk/easypay/Index.jsf",
@@ -29,7 +28,6 @@ class EasyPaisaGateway(BasePaymentGateway):
         amount_str = f"{amount:.2f}"
         expiry = datetime.now().strftime("%Y%m%d %H%M%S")
 
-        # EasyPaisa hash: storeId + amount + orderRefNum + expiryDateTime + hashKey
         hash_string = f"{self.store_id}{amount_str}{txn_ref}{expiry}{self.hash_key}"
         hash_value = hashlib.md5(hash_string.encode()).hexdigest()
 
@@ -45,11 +43,12 @@ class EasyPaisaGateway(BasePaymentGateway):
         }
 
         try:
-            # EasyPaisa uses a redirect flow
             return {
                 "success": True,
                 "transaction_id": txn_ref,
-                "redirect_url": f"{self.base_url}?{'&'.join(f'{k}={v}' for k, v in payload.items())}",
+                "redirect_url": (
+                    f"{self.base_url}?{'&'.join(f'{k}={v}' for k, v in payload.items())}"
+                ),
                 "message": "Redirect to EasyPaisa for payment.",
                 "gateway_response": payload,
             }

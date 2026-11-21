@@ -1,6 +1,7 @@
 """
 JazzCash payment gateway integration.
 Docs: https://sandbox.jazzcash.com.pk/
+Merchant credentials come from RestaurantPaymentSettings; API URLs from env.
 """
 
 import hashlib
@@ -16,10 +17,10 @@ from .base import BasePaymentGateway
 class JazzCashGateway(BasePaymentGateway):
     """JazzCash Mobile Wallet / Card payment gateway."""
 
-    def __init__(self):
-        self.merchant_id = os.getenv("JAZZCASH_MERCHANT_ID", "")
-        self.password = os.getenv("JAZZCASH_PASSWORD", "")
-        self.integrity_salt = os.getenv("JAZZCASH_INTEGRITY_SALT", "")
+    def __init__(self, payment_settings):
+        self.merchant_id = (payment_settings.jazzcash_merchant_id or "").strip()
+        self.password = (payment_settings.jazzcash_password or "").strip()
+        self.integrity_salt = (payment_settings.jazzcash_integrity_salt or "").strip()
         self.base_url = os.getenv(
             "JAZZCASH_API_URL",
             "https://sandbox.jazzcash.com.pk/ApplicationAPI/API/Payment/DoTransaction",
@@ -27,7 +28,6 @@ class JazzCashGateway(BasePaymentGateway):
         self.return_url = os.getenv("JAZZCASH_RETURN_URL", "")
 
     def _generate_hash(self, data_string: str) -> str:
-        """Generate HMAC SHA256 hash for request integrity."""
         return hmac.new(
             self.integrity_salt.encode(),
             data_string.encode(),
@@ -52,10 +52,7 @@ class JazzCashGateway(BasePaymentGateway):
             "pp_ReturnURL": self.return_url,
         }
 
-        # Hash for integrity
-        hash_string = "&".join(
-            f"{v}" for k, v in sorted(payload.items()) if v
-        )
+        hash_string = "&".join(f"{v}" for k, v in sorted(payload.items()) if v)
         payload["pp_SecureHash"] = self._generate_hash(hash_string)
 
         try:
@@ -77,7 +74,6 @@ class JazzCashGateway(BasePaymentGateway):
             }
 
     def verify_payment(self, transaction_id, **kwargs):
-        # JazzCash sends callback; this is for manual verification
         return {
             "success": True,
             "status": "pending",

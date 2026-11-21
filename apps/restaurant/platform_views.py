@@ -126,6 +126,9 @@ def _enrich_restaurant(restaurant: Restaurant) -> dict:
     menu_items = MenuItem.objects.filter(category__restaurant=restaurant).count()
     categories = Category.objects.filter(restaurant=restaurant).count()
 
+    from apps.payments.models import get_payment_settings
+    from apps.payments.settings_serializers import RestaurantPaymentSettingsSerializer
+
     payload = RestaurantSerializer(restaurant).data
     payload["owners"] = [
         {"id": m.user_id, "email": m.user.email, "role": m.role} for m in owners
@@ -139,6 +142,9 @@ def _enrich_restaurant(restaurant: Restaurant) -> dict:
         "menu_items": menu_items,
         "categories": categories,
     }
+    payload["payment_settings"] = RestaurantPaymentSettingsSerializer(
+        get_payment_settings(restaurant)
+    ).data
     return payload
 
 
@@ -214,6 +220,9 @@ class PlatformRestaurantViewSet(viewsets.ViewSet):
             address=data.get("address") or "",
             description=data.get("description") or "",
         )
+        from apps.payments.models import get_payment_settings
+
+        get_payment_settings(restaurant)
 
         owner = User.objects.create_user(
             email=owner_email,
@@ -337,6 +346,40 @@ class PlatformRestaurantViewSet(viewsets.ViewSet):
             restaurant=restaurant,
         )
         return Response(_enrich_restaurant(restaurant))
+
+    @action(detail=True, methods=["get", "patch"], url_path="payment-settings")
+    @transaction.atomic
+    def payment_settings(self, request, pk=None):
+        """Platform admin: view/update JazzCash / EasyPaisa for a tenant."""
+        from apps.payments.models import get_payment_settings
+        from apps.payments.settings_serializers import (
+            RestaurantPaymentSettingsSerializer,
+            RestaurantPaymentSettingsUpdateSerializer,
+        )
+
+        restaurant = get_object_or_404(Restaurant, pk=pk)
+        pay = get_payment_settings(restaurant)
+        if request.method == "GET":
+            return Response(RestaurantPaymentSettingsSerializer(pay).data)
+
+        ser = RestaurantPaymentSettingsUpdateSerializer(
+            data=request.data, partial=True
+        )
+        ser.is_valid(raise_exception=True)
+        pay = ser.apply(pay)
+        log_platform_action(
+            request=request,
+            action=PlatformAuditLog.Action.RESTAURANT_UPDATED,
+            summary=f"Updated payment settings for '{restaurant.name}'",
+            restaurant=restaurant,
+            metadata={
+                "jazzcash_enabled": pay.jazzcash_enabled,
+                "easypaisa_enabled": pay.easypaisa_enabled,
+                "jazzcash_configured": pay.jazzcash_configured,
+                "easypaisa_configured": pay.easypaisa_configured,
+            },
+        )
+        return Response(RestaurantPaymentSettingsSerializer(pay).data)
 
     @action(
         detail=True,

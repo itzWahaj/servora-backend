@@ -29,8 +29,7 @@ django-cloudinary-storage>=0.3,<1.0
 # Parse package / versionName from uploaded guest APKs
 pyaxmlparser>=0.3.31,<1.0
 
-# Payments
-stripe>=10.0,<11.0
+# Payments (JazzCash / EasyPaisa HTTP; Stripe removed)
 requests>=2.32,<3.0
 
 # Environment

@@ -36,10 +36,18 @@ class RestaurantViewSet(viewsets.ModelViewSet):
             "partial_update",
             "destroy",
             "toggle_orders",
+            "payment_settings",
+            "payment_methods",
         ):
             # Keep local DX, but still refuse platform-admin ops impersonation
             return [permissions.AllowAny()]
-        if self.action in ("update", "partial_update", "destroy", "toggle_orders"):
+        if self.action in (
+            "update",
+            "partial_update",
+            "destroy",
+            "toggle_orders",
+            "payment_settings",
+        ):
             return [permissions.IsAuthenticated(), IsRestaurantOps()]
         if self.action == "create":
             # Restaurant creation is platform-only
@@ -56,11 +64,17 @@ class RestaurantViewSet(viewsets.ModelViewSet):
                 role__in=KANBAN_ROLES
             ).values_list("restaurant_id", flat=True)
             # Staff see their restaurants; public list remains active tenants
-            if self.action in ("update", "partial_update", "destroy", "toggle_orders"):
+            if self.action in (
+                "update",
+                "partial_update",
+                "destroy",
+                "toggle_orders",
+                "payment_settings",
+            ):
                 return qs.filter(id__in=staff_ids)
             if self.action in ("list",) and self.request.query_params.get("mine") == "1":
                 return qs.filter(id__in=staff_ids)
-        if self.action in ("list", "retrieve"):
+        if self.action in ("list", "retrieve", "payment_methods"):
             return qs.filter(is_active=True)
         return qs.none()
 
@@ -118,3 +132,44 @@ class RestaurantViewSet(viewsets.ModelViewSet):
         restaurant.is_accepting_orders = not restaurant.is_accepting_orders
         restaurant.save(update_fields=["is_accepting_orders"])
         return Response({"is_accepting_orders": restaurant.is_accepting_orders})
+
+    @action(
+        detail=True,
+        methods=["get", "patch"],
+        url_path="payment-settings",
+        permission_classes=[permissions.IsAuthenticated],
+    )
+    def payment_settings(self, request, slug=None):
+        """Get or update JazzCash / EasyPaisa credentials for this tenant."""
+        from apps.payments.models import get_payment_settings
+        from apps.payments.settings_serializers import (
+            RestaurantPaymentSettingsSerializer,
+            RestaurantPaymentSettingsUpdateSerializer,
+        )
+
+        restaurant, _ = resolve_restaurant(request, required_roles=OPS_ROLES)
+        obj = self.get_object()
+        if obj.id != restaurant.id:
+            return Response(
+                {"detail": "You can only manage payments for your active restaurant."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        pay = get_payment_settings(restaurant)
+        if request.method == "GET":
+            return Response(RestaurantPaymentSettingsSerializer(pay).data)
+
+        ser = RestaurantPaymentSettingsUpdateSerializer(
+            data=request.data, partial=True
+        )
+        ser.is_valid(raise_exception=True)
+        pay = ser.apply(pay)
+        return Response(RestaurantPaymentSettingsSerializer(pay).data)
+
+    @action(detail=True, methods=["get"], url_path="payment-methods")
+    def payment_methods(self, request, slug=None):
+        """Public list of checkout methods available for this tenant."""
+        from apps.payments.models import get_payment_settings
+
+        restaurant = self.get_object()
+        pay = get_payment_settings(restaurant)
+        return Response({"methods": pay.available_methods()})
