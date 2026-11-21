@@ -144,6 +144,9 @@ MEDIA_ROOT = BASE_DIR / "media"
 # Absolute origin for uploaded media URLs (e.g. http://187.53.140.138:8003)
 PUBLIC_BASE_URL = os.getenv("PUBLIC_BASE_URL", "").rstrip("/")
 
+# Google Sign-In — comma-separated OAuth client IDs (Web + Android)
+GOOGLE_CLIENT_IDS = os.getenv("GOOGLE_CLIENT_IDS", "")
+
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
 # --------------------------------------------------------------------------

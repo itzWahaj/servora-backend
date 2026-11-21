@@ -11,6 +11,7 @@ from apps.accounts.auth_views import (
     ThrottledTokenObtainPairView,
     ThrottledTokenRefreshView,
 )
+from apps.accounts.google_auth import GoogleAuthView
 
 
 urlpatterns = [
@@ -19,6 +20,7 @@ urlpatterns = [
     # Auth — JWT create/refresh registered first with stricter throttles
     path("api/auth/jwt/create/", ThrottledTokenObtainPairView.as_view(), name="jwt-create"),
     path("api/auth/jwt/refresh/", ThrottledTokenRefreshView.as_view(), name="jwt-refresh"),
+    path("api/auth/google/", GoogleAuthView.as_view(), name="auth-google"),
     path("api/auth/", include("djoser.urls")),
     path("api/auth/", include("djoser.urls.jwt")),
 

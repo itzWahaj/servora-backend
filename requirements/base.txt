@@ -35,3 +35,6 @@ requests>=2.32,<3.0
 
 # Environment
 python-dotenv>=1.0,<2.0
+
+# Google Sign-In (ID token verification)
+google-auth>=2.29,<3.0
