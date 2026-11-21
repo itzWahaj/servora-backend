@@ -73,6 +73,9 @@ class PaymentViewSet(viewsets.GenericViewSet):
             )
 
         pay_settings = get_payment_settings(order.restaurant)
+        # Ensure restaurant is available for dynamic return URLs
+        if pay_settings.restaurant_id != order.restaurant_id:
+            pay_settings.restaurant = order.restaurant
         if not pay_settings.method_ready(method):
             return Response(
                 {

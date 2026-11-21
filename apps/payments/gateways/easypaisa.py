@@ -8,6 +8,8 @@ import hashlib
 import os
 from datetime import datetime
 
+from apps.payments.callback_urls import payment_return_url
+
 from .base import BasePaymentGateway
 
 
@@ -21,7 +23,11 @@ class EasyPaisaGateway(BasePaymentGateway):
             "EASYPAISA_API_URL",
             "https://easypay.easypaisa.com.pk/easypay/Index.jsf",
         )
-        self.return_url = os.getenv("EASYPAISA_RETURN_URL", "")
+        slug = ""
+        restaurant = getattr(payment_settings, "restaurant", None)
+        if restaurant is not None:
+            slug = getattr(restaurant, "slug", "") or ""
+        self.return_url = payment_return_url("easypaisa", slug)
 
     def initiate_payment(self, order, amount, **kwargs):
         txn_ref = f"EP-{order.order_number}"

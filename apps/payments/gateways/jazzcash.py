@@ -11,6 +11,8 @@ from datetime import datetime
 
 import requests
 
+from apps.payments.callback_urls import payment_return_url
+
 from .base import BasePaymentGateway
 
 
@@ -25,7 +27,11 @@ class JazzCashGateway(BasePaymentGateway):
             "JAZZCASH_API_URL",
             "https://sandbox.jazzcash.com.pk/ApplicationAPI/API/Payment/DoTransaction",
         )
-        self.return_url = os.getenv("JAZZCASH_RETURN_URL", "")
+        slug = ""
+        restaurant = getattr(payment_settings, "restaurant", None)
+        if restaurant is not None:
+            slug = getattr(restaurant, "slug", "") or ""
+        self.return_url = payment_return_url("jazzcash", slug)
 
     def _generate_hash(self, data_string: str) -> str:
         return hmac.new(

@@ -103,7 +103,9 @@ class RestaurantPaymentSettings(models.Model):
 
 
 def get_payment_settings(restaurant) -> RestaurantPaymentSettings:
-    settings, _ = RestaurantPaymentSettings.objects.get_or_create(
-        restaurant=restaurant
-    )
+    settings, _ = RestaurantPaymentSettings.objects.select_related(
+        "restaurant"
+    ).get_or_create(restaurant=restaurant)
+    if settings.restaurant_id and getattr(settings, "restaurant", None) is None:
+        settings.restaurant = restaurant
     return settings
