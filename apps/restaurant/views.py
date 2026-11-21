@@ -172,4 +172,9 @@ class RestaurantViewSet(viewsets.ModelViewSet):
 
         restaurant = self.get_object()
         pay = get_payment_settings(restaurant)
-        return Response({"methods": pay.available_methods()})
+        return Response(
+            {
+                "methods": pay.available_methods(),
+                "details": pay.method_details_map(),
+            }
+        )

@@ -1,14 +1,23 @@
 from django.utils import timezone
 from rest_framework import viewsets, permissions, status
 from rest_framework.decorators import action
+from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 from rest_framework.response import Response
 
+from apps.accounts.tenancy import (
+    KANBAN_ROLES,
+    active_memberships,
+    is_platform_admin,
+    resolve_restaurant,
+)
 from apps.orders.models import Order
+from .media import ALLOWED_PROOF_TYPES, MAX_PROOF_BYTES
 from .models import Payment, get_payment_settings
 from .serializers import PaymentSerializer, PaymentCreateSerializer
 from .gateways.cod import CODGateway
 from .gateways.jazzcash import JazzCashGateway
 from .gateways.easypaisa import EasyPaisaGateway
+from .gateways.manual_transfer import ManualTransferGateway
 
 
 def build_gateway(method: str, payment_settings):
@@ -18,23 +27,19 @@ def build_gateway(method: str, payment_settings):
         return JazzCashGateway(payment_settings)
     if method == Payment.Method.EASYPAISA:
         return EasyPaisaGateway(payment_settings)
+    if method in Payment.TRANSFER_METHODS:
+        return ManualTransferGateway(payment_settings, method)
     return None
 
 
 class PaymentViewSet(viewsets.GenericViewSet):
-    """Payment initiation and verification."""
+    """Payment initiation, verification, and staff confirmation."""
 
     serializer_class = PaymentSerializer
     permission_classes = [permissions.IsAuthenticated]
+    parser_classes = [JSONParser, MultiPartParser, FormParser]
 
     def get_queryset(self):
-        from apps.accounts.tenancy import (
-            KANBAN_ROLES,
-            active_memberships,
-            is_platform_admin,
-            resolve_restaurant,
-        )
-
         user = self.request.user
         if is_platform_admin(user):
             return Payment.objects.none()
@@ -47,14 +52,28 @@ class PaymentViewSet(viewsets.GenericViewSet):
             return Payment.objects.filter(order__restaurant=restaurant)
         return Payment.objects.filter(order__customer=user)
 
+    def _save_proof_image(self, payment: Payment, upload) -> None:
+        if upload is None:
+            return
+        content_type = (getattr(upload, "content_type", None) or "").lower()
+        if content_type and content_type not in ALLOWED_PROOF_TYPES:
+            raise ValueError("Only JPEG, PNG, WebP, or GIF images are allowed.")
+        if upload.size and upload.size > MAX_PROOF_BYTES:
+            raise ValueError("Proof image must be 8 MB or smaller.")
+        payment.proof_image = upload
+        payment.save(update_fields=["proof_image"])
+
     @action(detail=False, methods=["post"])
     def initiate(self, request):
         """Start a payment for an order."""
-        serializer = PaymentCreateSerializer(data=request.data)
+        data = request.data
+        # Multipart may send order_id as string
+        serializer = PaymentCreateSerializer(data=data)
         serializer.is_valid(raise_exception=True)
 
         order_id = serializer.validated_data["order_id"]
         method = serializer.validated_data["method"]
+        transfer_reference = serializer.validated_data.get("transfer_reference", "")
 
         try:
             order = Order.objects.select_related("restaurant").get(
@@ -73,7 +92,6 @@ class PaymentViewSet(viewsets.GenericViewSet):
             )
 
         pay_settings = get_payment_settings(order.restaurant)
-        # Ensure restaurant is available for dynamic return URLs
         if pay_settings.restaurant_id != order.restaurant_id:
             pay_settings.restaurant = order.restaurant
         if not pay_settings.method_ready(method):
@@ -81,7 +99,7 @@ class PaymentViewSet(viewsets.GenericViewSet):
                 {
                     "error": (
                         f"{method} is not available for this restaurant. "
-                        "Configure merchant credentials or choose another method."
+                        "Configure payment settings or choose another method."
                     )
                 },
                 status=status.HTTP_400_BAD_REQUEST,
@@ -94,8 +112,13 @@ class PaymentViewSet(viewsets.GenericViewSet):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        result = gateway.initiate_payment(order, float(order.total))
+        result = gateway.initiate_payment(
+            order,
+            float(order.total),
+            transfer_reference=transfer_reference,
+        )
 
+        is_transfer = method in Payment.TRANSFER_METHODS
         payment = Payment.objects.create(
             order=order,
             method=method,
@@ -113,7 +136,22 @@ class PaymentViewSet(viewsets.GenericViewSet):
             payment.paid_at = timezone.now()
             payment.save(update_fields=["paid_at"])
 
-        response_data = PaymentSerializer(payment).data
+        proof = request.FILES.get("proof_image") or request.FILES.get("file")
+        if proof is not None:
+            if not is_transfer:
+                return Response(
+                    {"error": "Proof images are only allowed for wallet transfers."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            try:
+                self._save_proof_image(payment, proof)
+            except ValueError as exc:
+                payment.delete()
+                return Response({"error": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+
+        response_data = PaymentSerializer(
+            payment, context={"request": request}
+        ).data
         if result.get("redirect_url"):
             response_data["redirect_url"] = result["redirect_url"]
         return Response(response_data, status=status.HTTP_201_CREATED)
@@ -138,6 +176,17 @@ class PaymentViewSet(viewsets.GenericViewSet):
                 status=status.HTTP_404_NOT_FOUND,
             )
 
+        if payment.is_transfer:
+            return Response(
+                {
+                    "error": (
+                        "Manual transfers cannot be auto-verified. "
+                        "Restaurant staff must confirm payment."
+                    )
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
         pay_settings = get_payment_settings(payment.order.restaurant)
         gateway = build_gateway(payment.method, pay_settings)
         if not gateway:
@@ -154,4 +203,97 @@ class PaymentViewSet(viewsets.GenericViewSet):
             payment.gateway_response = result.get("gateway_response", {})
             payment.save()
 
-        return Response(PaymentSerializer(payment).data)
+        return Response(
+            PaymentSerializer(payment, context={"request": request}).data
+        )
+
+    @action(detail=True, methods=["post"])
+    def confirm(self, request, pk=None):
+        """Staff marks a manual wallet transfer as received."""
+        restaurant, _ = resolve_restaurant(request, required_roles=KANBAN_ROLES)
+        try:
+            payment = Payment.objects.select_related("order").get(
+                pk=pk, order__restaurant=restaurant
+            )
+        except Payment.DoesNotExist:
+            return Response(
+                {"error": "Payment not found."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        if not payment.is_transfer:
+            return Response(
+                {"error": "Only manual wallet transfers can be confirmed this way."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if payment.status != Payment.Status.PENDING:
+            return Response(
+                {"error": f"Payment is already {payment.status}."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        note = (request.data.get("note") or "").strip()
+        response = dict(payment.gateway_response or {})
+        response["staff_confirmed"] = True
+        response["confirmed_by"] = request.user.id
+        if note:
+            response["staff_note"] = note
+
+        payment.status = Payment.Status.COMPLETED
+        payment.paid_at = timezone.now()
+        payment.gateway_response = response
+        payment.save(
+            update_fields=["status", "paid_at", "gateway_response"]
+        )
+
+        return Response(
+            PaymentSerializer(payment, context={"request": request}).data
+        )
+
+    @action(detail=True, methods=["post"], url_path="attach-proof")
+    def attach_proof(self, request, pk=None):
+        """Customer attaches/replaces a screenshot on their pending transfer."""
+        try:
+            payment = Payment.objects.select_related("order").get(
+                pk=pk, order__customer=request.user
+            )
+        except Payment.DoesNotExist:
+            return Response(
+                {"error": "Payment not found."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        if not payment.is_transfer:
+            return Response(
+                {"error": "Proof images are only allowed for wallet transfers."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if payment.status != Payment.Status.PENDING:
+            return Response(
+                {"error": "Only pending transfers can accept a new proof image."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        proof = request.FILES.get("proof_image") or request.FILES.get("file")
+        if proof is None:
+            return Response(
+                {"error": "No proof image provided."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        reference = (request.data.get("transfer_reference") or "").strip()
+        if reference:
+            payment.transaction_id = reference
+            response = dict(payment.gateway_response or {})
+            response["transfer_reference"] = reference
+            payment.gateway_response = response
+            payment.save(update_fields=["transaction_id", "gateway_response"])
+
+        try:
+            self._save_proof_image(payment, proof)
+        except ValueError as exc:
+            return Response({"error": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+
+        return Response(
+            PaymentSerializer(payment, context={"request": request}).data
+        )

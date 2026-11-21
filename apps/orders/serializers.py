@@ -2,7 +2,28 @@ from django.db import transaction
 from rest_framework import serializers
 
 from apps.menu.models import MenuItem, ItemModifier
+from apps.payments.media import absolute_file_url
 from .models import Order, OrderItem, OrderItemModifier, OrderRating
+
+
+def _payment_fields(serializer, obj):
+    payment = getattr(obj, "payment", None)
+    if not payment:
+        return {
+            "payment_id": None,
+            "payment_method": None,
+            "payment_status": None,
+            "payment_transaction_id": None,
+            "payment_proof_url": None,
+        }
+    request = serializer.context.get("request")
+    return {
+        "payment_id": payment.id,
+        "payment_method": payment.method,
+        "payment_status": payment.status,
+        "payment_transaction_id": payment.transaction_id or None,
+        "payment_proof_url": absolute_file_url(payment.proof_image, request),
+    }
 
 
 class OrderItemModifierSerializer(serializers.ModelSerializer):
@@ -66,8 +87,11 @@ class OrderSerializer(serializers.ModelSerializer):
     delivery_address = OrderAddressNestedSerializer(read_only=True)
     restaurant_id = serializers.IntegerField(read_only=True)
     restaurant_name = serializers.CharField(source="restaurant.name", read_only=True)
+    payment_id = serializers.SerializerMethodField()
     payment_method = serializers.SerializerMethodField()
     payment_status = serializers.SerializerMethodField()
+    payment_transaction_id = serializers.SerializerMethodField()
+    payment_proof_url = serializers.SerializerMethodField()
     rating = serializers.SerializerMethodField()
 
     class Meta:
@@ -79,7 +103,8 @@ class OrderSerializer(serializers.ModelSerializer):
             "discount_amount", "tip_amount", "total", "special_instructions",
             "loyalty_points_awarded", "estimated_delivery", "placed_at",
             "confirmed_at", "preparing_at", "ready_at", "delivered_at",
-            "cancelled_at", "items", "payment_method", "payment_status",
+            "cancelled_at", "items", "payment_id", "payment_method",
+            "payment_status", "payment_transaction_id", "payment_proof_url",
             "rating",
         )
         read_only_fields = (
@@ -88,13 +113,20 @@ class OrderSerializer(serializers.ModelSerializer):
             "preparing_at", "ready_at", "delivered_at", "cancelled_at",
         )
 
+    def get_payment_id(self, obj):
+        return _payment_fields(self, obj)["payment_id"]
+
     def get_payment_method(self, obj):
-        payment = getattr(obj, "payment", None)
-        return payment.method if payment else None
+        return _payment_fields(self, obj)["payment_method"]
 
     def get_payment_status(self, obj):
-        payment = getattr(obj, "payment", None)
-        return payment.status if payment else None
+        return _payment_fields(self, obj)["payment_status"]
+
+    def get_payment_transaction_id(self, obj):
+        return _payment_fields(self, obj)["payment_transaction_id"]
+
+    def get_payment_proof_url(self, obj):
+        return _payment_fields(self, obj)["payment_proof_url"]
 
     def get_rating(self, obj):
         rating = getattr(obj, "rating", None)
@@ -113,8 +145,11 @@ class OrderListSerializer(serializers.ModelSerializer):
     delivery_address = OrderAddressNestedSerializer(read_only=True)
     restaurant_id = serializers.IntegerField(read_only=True)
     restaurant_name = serializers.CharField(source="restaurant.name", read_only=True)
+    payment_id = serializers.SerializerMethodField()
     payment_method = serializers.SerializerMethodField()
     payment_status = serializers.SerializerMethodField()
+    payment_transaction_id = serializers.SerializerMethodField()
+    payment_proof_url = serializers.SerializerMethodField()
     rating = serializers.SerializerMethodField()
 
     class Meta:
@@ -125,17 +160,25 @@ class OrderListSerializer(serializers.ModelSerializer):
             "discount_amount", "tip_amount", "placed_at", "estimated_delivery",
             "items_count", "items", "customer", "delivery_address",
             "restaurant_id", "restaurant_name",
-            "payment_method", "payment_status", "rating",
+            "payment_id", "payment_method", "payment_status",
+            "payment_transaction_id", "payment_proof_url", "rating",
             "loyalty_points_awarded",
         )
 
+    def get_payment_id(self, obj):
+        return _payment_fields(self, obj)["payment_id"]
+
     def get_payment_method(self, obj):
-        payment = getattr(obj, "payment", None)
-        return payment.method if payment else None
+        return _payment_fields(self, obj)["payment_method"]
 
     def get_payment_status(self, obj):
-        payment = getattr(obj, "payment", None)
-        return payment.status if payment else None
+        return _payment_fields(self, obj)["payment_status"]
+
+    def get_payment_transaction_id(self, obj):
+        return _payment_fields(self, obj)["payment_transaction_id"]
+
+    def get_payment_proof_url(self, obj):
+        return _payment_fields(self, obj)["payment_proof_url"]
 
     def get_rating(self, obj):
         rating = getattr(obj, "rating", None)

@@ -94,7 +94,7 @@ class OrderViewSet(viewsets.ModelViewSet):
             .get(pk=order.pk)
         )
         return Response(
-            OrderSerializer(order).data,
+            OrderSerializer(order, context={"request": request}).data,
             status=status.HTTP_201_CREATED,
         )
 
@@ -121,7 +121,9 @@ class OrderViewSet(viewsets.ModelViewSet):
 
         broadcast_order_event(order, "order_status_update")
 
-        return Response(OrderSerializer(order).data)
+        return Response(
+            OrderSerializer(order, context={"request": request}).data
+        )
 
     @action(detail=False, methods=["get"])
     def active(self, request):
@@ -134,7 +136,9 @@ class OrderViewSet(viewsets.ModelViewSet):
             Order.Status.OUT_FOR_DELIVERY,
         ]
         qs = self.get_queryset().filter(status__in=active_statuses)
-        serializer = OrderListSerializer(qs, many=True)
+        serializer = OrderListSerializer(
+            qs, many=True, context={"request": request}
+        )
         return Response(serializer.data)
 
     @action(detail=True, methods=["post"])

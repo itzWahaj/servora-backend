@@ -15,7 +15,7 @@ class PaymentAdmin(admin.ModelAdmin):
     )
     list_filter = ("method", "status")
     search_fields = ("transaction_id", "order__order_number")
-    readonly_fields = ("gateway_response",)
+    readonly_fields = ("gateway_response", "proof_image")
 
 
 @admin.register(RestaurantPaymentSettings)
@@ -24,6 +24,8 @@ class RestaurantPaymentSettingsAdmin(admin.ModelAdmin):
         "restaurant",
         "jazzcash_enabled",
         "easypaisa_enabled",
+        "jazzcash_transfer_enabled",
+        "easypaisa_transfer_enabled",
         "updated_at",
     )
     search_fields = ("restaurant__name", "restaurant__slug")

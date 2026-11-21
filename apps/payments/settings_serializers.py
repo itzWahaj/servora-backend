@@ -17,6 +17,8 @@ class RestaurantPaymentSettingsSerializer(serializers.ModelSerializer):
 
     jazzcash_configured = serializers.BooleanField(read_only=True)
     easypaisa_configured = serializers.BooleanField(read_only=True)
+    jazzcash_transfer_configured = serializers.BooleanField(read_only=True)
+    easypaisa_transfer_configured = serializers.BooleanField(read_only=True)
     available_methods = serializers.SerializerMethodField()
     jazzcash_password_masked = serializers.SerializerMethodField()
     jazzcash_integrity_salt_masked = serializers.SerializerMethodField()
@@ -34,6 +36,14 @@ class RestaurantPaymentSettingsSerializer(serializers.ModelSerializer):
             "easypaisa_store_id",
             "easypaisa_hash_key_masked",
             "easypaisa_configured",
+            "jazzcash_transfer_enabled",
+            "jazzcash_account_number",
+            "jazzcash_account_title",
+            "jazzcash_transfer_configured",
+            "easypaisa_transfer_enabled",
+            "easypaisa_account_number",
+            "easypaisa_account_title",
+            "easypaisa_transfer_configured",
             "available_methods",
             "updated_at",
         )
@@ -71,6 +81,20 @@ class RestaurantPaymentSettingsUpdateSerializer(serializers.Serializer):
     easypaisa_hash_key = serializers.CharField(
         required=False, allow_blank=True, max_length=255
     )
+    jazzcash_transfer_enabled = serializers.BooleanField(required=False)
+    jazzcash_account_number = serializers.CharField(
+        required=False, allow_blank=True, max_length=40
+    )
+    jazzcash_account_title = serializers.CharField(
+        required=False, allow_blank=True, max_length=120
+    )
+    easypaisa_transfer_enabled = serializers.BooleanField(required=False)
+    easypaisa_account_number = serializers.CharField(
+        required=False, allow_blank=True, max_length=40
+    )
+    easypaisa_account_title = serializers.CharField(
+        required=False, allow_blank=True, max_length=120
+    )
 
     def apply(self, settings: RestaurantPaymentSettings) -> RestaurantPaymentSettings:
         data = self.validated_data
@@ -88,5 +112,17 @@ class RestaurantPaymentSettingsUpdateSerializer(serializers.Serializer):
             settings.easypaisa_store_id = data["easypaisa_store_id"].strip()
         if data.get("easypaisa_hash_key"):
             settings.easypaisa_hash_key = data["easypaisa_hash_key"].strip()
+        if "jazzcash_transfer_enabled" in data:
+            settings.jazzcash_transfer_enabled = data["jazzcash_transfer_enabled"]
+        if "jazzcash_account_number" in data:
+            settings.jazzcash_account_number = data["jazzcash_account_number"].strip()
+        if "jazzcash_account_title" in data:
+            settings.jazzcash_account_title = data["jazzcash_account_title"].strip()
+        if "easypaisa_transfer_enabled" in data:
+            settings.easypaisa_transfer_enabled = data["easypaisa_transfer_enabled"]
+        if "easypaisa_account_number" in data:
+            settings.easypaisa_account_number = data["easypaisa_account_number"].strip()
+        if "easypaisa_account_title" in data:
+            settings.easypaisa_account_title = data["easypaisa_account_title"].strip()
         settings.save()
         return settings
