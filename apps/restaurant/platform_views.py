@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 from datetime import timedelta
+import uuid as uuid_mod
 
+from django.conf import settings
 from django.contrib.auth import get_user_model
+from django.core.files.storage import default_storage
 from django.db import transaction
 from django.db.models import Count, Q, Sum
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
-from django.utils.text import slugify
+from django.utils.text import get_valid_filename, slugify
 from rest_framework import serializers, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
@@ -380,6 +383,70 @@ class PlatformRestaurantViewSet(viewsets.ViewSet):
             },
         )
         return Response(RestaurantPaymentSettingsSerializer(pay).data)
+
+    @action(
+        detail=True,
+        methods=["post"],
+        url_path="logo",
+        parser_classes=[MultiPartParser, FormParser, JSONParser],
+    )
+    @transaction.atomic
+    def logo(self, request, pk=None):
+        """Upload restaurant logo (used in ops UI + guest app branding)."""
+        restaurant = get_object_or_404(Restaurant, pk=pk)
+        upload = request.FILES.get("file") or request.FILES.get("logo")
+        logo_url = (request.data.get("logo_url") or "").strip()
+
+        if upload is not None:
+            content_type = (upload.content_type or "").lower()
+            allowed = {
+                "image/jpeg",
+                "image/png",
+                "image/webp",
+                "image/gif",
+            }
+            if content_type not in allowed:
+                return Response(
+                    {"detail": "Only JPEG, PNG, WebP, or GIF images are allowed."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            if upload.size and upload.size > 8 * 1024 * 1024:
+                return Response(
+                    {"detail": "Image must be 8 MB or smaller."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            safe_name = get_valid_filename(upload.name) or "logo.jpg"
+            storage_path = (
+                f"logos/{restaurant.slug}/{uuid_mod.uuid4().hex}_{safe_name}"
+            )
+            saved = default_storage.save(storage_path, upload)
+            url = default_storage.url(saved)
+            if url.startswith("/"):
+                public_base = (getattr(settings, "PUBLIC_BASE_URL", None) or "").rstrip(
+                    "/"
+                )
+                if public_base:
+                    url = f"{public_base}{url}"
+                else:
+                    url = request.build_absolute_uri(url)
+            restaurant.logo_url = url
+        elif logo_url:
+            restaurant.logo_url = logo_url
+        else:
+            return Response(
+                {"detail": "Provide a logo file or logo_url."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        restaurant.save(update_fields=["logo_url"])
+        log_platform_action(
+            request=request,
+            action=PlatformAuditLog.Action.RESTAURANT_UPDATED,
+            summary=f"Updated logo for '{restaurant.name}'",
+            restaurant=restaurant,
+            metadata={"logo_url": restaurant.logo_url},
+        )
+        return Response(_enrich_restaurant(restaurant))
 
     @action(
         detail=True,
