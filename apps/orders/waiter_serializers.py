@@ -168,6 +168,20 @@ class WaiterOrderCreateSerializer(serializers.Serializer):
 
         method = validated_data.get("payment_method") or Payment.Method.COD
         settle_now = bool(validated_data.get("settle_now"))
+        from apps.payments.models import get_payment_settings
+
+        pay_settings = get_payment_settings(restaurant)
+        till_ok = {Payment.Method.COD}
+        if pay_settings.jazzcash_enabled:
+            till_ok.add(Payment.Method.JAZZCASH)
+        if pay_settings.easypaisa_enabled:
+            till_ok.add(Payment.Method.EASYPAISA)
+        if pay_settings.jazzcash_transfer_enabled:
+            till_ok.add(Payment.Method.JAZZCASH_TRANSFER)
+        if pay_settings.easypaisa_transfer_enabled:
+            till_ok.add(Payment.Method.EASYPAISA_TRANSFER)
+        if method not in till_ok:
+            method = Payment.Method.COD
         order.calculate_totals(payment_method=method)
 
         prefix = "COD" if method == Payment.Method.COD else method.upper()[:12]

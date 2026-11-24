@@ -103,12 +103,24 @@ class WaiterOrderViewSet(viewsets.ViewSet):
                 )
 
         method = (request.data.get("payment_method") or "").strip().lower()
-        valid = {c.value for c in Payment.Method}
-        if method not in valid:
+        from apps.payments.models import get_payment_settings
+
+        pay_settings = get_payment_settings(restaurant)
+        till_ok = {Payment.Method.COD}
+        if pay_settings.jazzcash_enabled:
+            till_ok.add(Payment.Method.JAZZCASH)
+        if pay_settings.easypaisa_enabled:
+            till_ok.add(Payment.Method.EASYPAISA)
+        if pay_settings.jazzcash_transfer_enabled:
+            till_ok.add(Payment.Method.JAZZCASH_TRANSFER)
+        if pay_settings.easypaisa_transfer_enabled:
+            till_ok.add(Payment.Method.EASYPAISA_TRANSFER)
+        if method not in till_ok:
             return Response(
                 {
                     "payment_method": (
-                        f"Invalid method. Choose one of: {', '.join(sorted(valid))}."
+                        "That method is not enabled for this restaurant. "
+                        f"Allowed: {', '.join(sorted(till_ok))}."
                     )
                 },
                 status=status.HTTP_400_BAD_REQUEST,

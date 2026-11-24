@@ -168,13 +168,24 @@ class RestaurantViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=["get"], url_path="payment-methods")
     def payment_methods(self, request, slug=None):
         """Public list of checkout methods available for this tenant."""
-        from apps.payments.models import get_payment_settings
+        from apps.payments.models import Payment, get_payment_settings
 
         restaurant = self.get_object()
         pay = get_payment_settings(restaurant)
+        # Till / waiter: admin "enabled" toggles (Cash always on)
+        till = [Payment.Method.COD]
+        if pay.jazzcash_enabled:
+            till.append(Payment.Method.JAZZCASH)
+        if pay.easypaisa_enabled:
+            till.append(Payment.Method.EASYPAISA)
+        if pay.jazzcash_transfer_enabled:
+            till.append(Payment.Method.JAZZCASH_TRANSFER)
+        if pay.easypaisa_transfer_enabled:
+            till.append(Payment.Method.EASYPAISA_TRANSFER)
         return Response(
             {
                 "methods": pay.available_methods(),
+                "till_methods": till,
                 "details": pay.method_details_map(),
             }
         )
