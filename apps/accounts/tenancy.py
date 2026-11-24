@@ -14,6 +14,7 @@ STAFF_ROLES = frozenset(
         RestaurantMembership.Role.OWNER,
         RestaurantMembership.Role.ADMIN,
         RestaurantMembership.Role.KITCHEN,
+        RestaurantMembership.Role.WAITER,
         RestaurantMembership.Role.DELIVERY,
     }
 )
@@ -21,6 +22,14 @@ OPS_ROLES = frozenset(
     {
         RestaurantMembership.Role.OWNER,
         RestaurantMembership.Role.ADMIN,
+    }
+)
+# Waiters may place dine-in orders and advance kanban; kitchen runs the board.
+WAITER_ROLES = frozenset(
+    {
+        RestaurantMembership.Role.OWNER,
+        RestaurantMembership.Role.ADMIN,
+        RestaurantMembership.Role.WAITER,
     }
 )
 KANBAN_ROLES = frozenset(STAFF_ROLES)

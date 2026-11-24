@@ -126,6 +126,7 @@ class StaffProfile(models.Model):
     class StaffRole(models.TextChoices):
         ADMIN = "admin", "Admin"
         KITCHEN = "kitchen", "Kitchen"
+        WAITER = "waiter", "Waiter"
         DELIVERY = "delivery", "Delivery"
 
     user = models.OneToOneField(User, on_delete=models.CASCADE, related_name="staff_profile")
@@ -179,6 +180,7 @@ class RestaurantMembership(models.Model):
         OWNER = "owner", "Owner"
         ADMIN = "admin", "Admin"
         KITCHEN = "kitchen", "Kitchen"
+        WAITER = "waiter", "Waiter"
         DELIVERY = "delivery", "Delivery"
         CUSTOMER = "customer", "Customer"
 

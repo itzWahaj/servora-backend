@@ -14,6 +14,16 @@ from apps.accounts.tenancy import OPS_ROLES
 User = get_user_model()
 
 
+def _staff_role_for_membership(role: str) -> str:
+    if role == RestaurantMembership.Role.KITCHEN:
+        return StaffProfile.StaffRole.KITCHEN
+    if role == RestaurantMembership.Role.WAITER:
+        return StaffProfile.StaffRole.WAITER
+    if role == RestaurantMembership.Role.DELIVERY:
+        return StaffProfile.StaffRole.DELIVERY
+    return StaffProfile.StaffRole.ADMIN
+
+
 class MembershipSerializer(serializers.ModelSerializer):
     email = serializers.EmailField(source="user.email", read_only=True)
     user_id = serializers.IntegerField(source="user.id", read_only=True)
@@ -50,6 +60,7 @@ class StaffInviteSerializer(serializers.Serializer):
         choices=[
             RestaurantMembership.Role.ADMIN,
             RestaurantMembership.Role.KITCHEN,
+            RestaurantMembership.Role.WAITER,
             RestaurantMembership.Role.DELIVERY,
             RestaurantMembership.Role.OWNER,
         ]
@@ -113,6 +124,7 @@ class MembershipViewSet(viewsets.ViewSet):
                 if role
                 in (
                     RestaurantMembership.Role.KITCHEN,
+                    RestaurantMembership.Role.WAITER,
                     RestaurantMembership.Role.DELIVERY,
                 )
                 else User.Role.ADMIN,
@@ -122,27 +134,20 @@ class MembershipViewSet(viewsets.ViewSet):
             StaffProfile.objects.create(
                 user=user,
                 full_name=(data.get("full_name") or email.split("@")[0]),
-                staff_role=(
-                    StaffProfile.StaffRole.KITCHEN
-                    if role == RestaurantMembership.Role.KITCHEN
-                    else StaffProfile.StaffRole.DELIVERY
-                    if role == RestaurantMembership.Role.DELIVERY
-                    else StaffProfile.StaffRole.ADMIN
-                ),
+                staff_role=_staff_role_for_membership(role),
             )
         else:
-            if data.get("full_name"):
+            if data.get("full_name") or role:
                 StaffProfile.objects.update_or_create(
                     user=user,
                     defaults={
-                        "full_name": data["full_name"],
-                        "staff_role": (
-                            StaffProfile.StaffRole.KITCHEN
-                            if role == RestaurantMembership.Role.KITCHEN
-                            else StaffProfile.StaffRole.DELIVERY
-                            if role == RestaurantMembership.Role.DELIVERY
-                            else StaffProfile.StaffRole.ADMIN
+                        "full_name": data.get("full_name")
+                        or getattr(
+                            getattr(user, "staff_profile", None),
+                            "full_name",
+                            email.split("@")[0],
                         ),
+                        "staff_role": _staff_role_for_membership(role),
                     },
                 )
             if data.get("password"):
@@ -187,6 +192,17 @@ class MembershipViewSet(viewsets.ViewSet):
                     status=status.HTTP_400_BAD_REQUEST,
                 )
             membership.role = role
+            StaffProfile.objects.update_or_create(
+                user=membership.user,
+                defaults={
+                    "full_name": getattr(
+                        getattr(membership.user, "staff_profile", None),
+                        "full_name",
+                        membership.user.email.split("@")[0],
+                    ),
+                    "staff_role": _staff_role_for_membership(role),
+                },
+            )
         if is_active is not None:
             membership.is_active = bool(is_active)
         membership.save()

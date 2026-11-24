@@ -23,6 +23,7 @@ class Order(models.Model):
     class OrderType(models.TextChoices):
         DELIVERY = "delivery", "Delivery"
         PICKUP = "pickup", "Pickup"
+        DINE_IN = "dine_in", "Dine-in"
 
     # Core fields
     order_number = models.CharField(max_length=20, unique=True, db_index=True, editable=False)
@@ -42,6 +43,27 @@ class Order(models.Model):
         null=True,
         blank=True,
         related_name="orders",
+    )
+    table = models.ForeignKey(
+        "restaurant.RestaurantTable",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="orders",
+    )
+    table_label = models.CharField(
+        max_length=40,
+        blank=True,
+        default="",
+        help_text="Snapshot of table label at order time",
+    )
+    placed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="orders_placed",
+        help_text="Staff user who placed a dine-in / counter order",
     )
 
     # Status & type

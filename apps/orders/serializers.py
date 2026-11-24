@@ -87,6 +87,9 @@ class OrderSerializer(serializers.ModelSerializer):
     delivery_address = OrderAddressNestedSerializer(read_only=True)
     restaurant_id = serializers.IntegerField(read_only=True)
     restaurant_name = serializers.CharField(source="restaurant.name", read_only=True)
+    table_id = serializers.IntegerField(read_only=True, allow_null=True)
+    placed_by_id = serializers.IntegerField(read_only=True, allow_null=True)
+    placed_by_name = serializers.SerializerMethodField()
     payment_id = serializers.SerializerMethodField()
     payment_method = serializers.SerializerMethodField()
     payment_status = serializers.SerializerMethodField()
@@ -98,7 +101,8 @@ class OrderSerializer(serializers.ModelSerializer):
         model = Order
         fields = (
             "id", "order_number", "customer", "restaurant", "restaurant_id",
-            "restaurant_name", "delivery_address", "status", "status_display",
+            "restaurant_name", "delivery_address", "table_id", "table_label",
+            "placed_by_id", "placed_by_name", "status", "status_display",
             "order_type", "subtotal", "delivery_fee", "tax_amount",
             "discount_amount", "tip_amount", "total", "special_instructions",
             "loyalty_points_awarded", "estimated_delivery", "placed_at",
@@ -108,10 +112,20 @@ class OrderSerializer(serializers.ModelSerializer):
             "rating",
         )
         read_only_fields = (
-            "id", "order_number", "customer", "subtotal", "tax_amount",
+            "id", "order_number", "customer", "table_id", "table_label",
+            "placed_by_id", "placed_by_name", "subtotal", "tax_amount",
             "total", "loyalty_points_awarded", "placed_at", "confirmed_at",
             "preparing_at", "ready_at", "delivered_at", "cancelled_at",
         )
+
+    def get_placed_by_name(self, obj):
+        staff = obj.placed_by
+        if not staff:
+            return None
+        profile = getattr(staff, "staff_profile", None)
+        if profile and profile.full_name:
+            return profile.full_name
+        return staff.email
 
     def get_payment_id(self, obj):
         return _payment_fields(self, obj)["payment_id"]
@@ -145,6 +159,9 @@ class OrderListSerializer(serializers.ModelSerializer):
     delivery_address = OrderAddressNestedSerializer(read_only=True)
     restaurant_id = serializers.IntegerField(read_only=True)
     restaurant_name = serializers.CharField(source="restaurant.name", read_only=True)
+    table_id = serializers.IntegerField(read_only=True, allow_null=True)
+    placed_by_id = serializers.IntegerField(read_only=True, allow_null=True)
+    placed_by_name = serializers.SerializerMethodField()
     payment_id = serializers.SerializerMethodField()
     payment_method = serializers.SerializerMethodField()
     payment_status = serializers.SerializerMethodField()
@@ -160,10 +177,20 @@ class OrderListSerializer(serializers.ModelSerializer):
             "discount_amount", "tip_amount", "placed_at", "estimated_delivery",
             "items_count", "items", "customer", "delivery_address",
             "restaurant_id", "restaurant_name",
+            "table_id", "table_label", "placed_by_id", "placed_by_name",
             "payment_id", "payment_method", "payment_status",
             "payment_transaction_id", "payment_proof_url", "rating",
             "loyalty_points_awarded",
         )
+
+    def get_placed_by_name(self, obj):
+        staff = obj.placed_by
+        if not staff:
+            return None
+        profile = getattr(staff, "staff_profile", None)
+        if profile and profile.full_name:
+            return profile.full_name
+        return staff.email
 
     def get_payment_id(self, obj):
         return _payment_fields(self, obj)["payment_id"]

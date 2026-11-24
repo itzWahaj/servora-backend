@@ -1,6 +1,6 @@
 from django.contrib import admin
 
-from .models import PlatformAuditLog, Restaurant
+from .models import PlatformAuditLog, Restaurant, RestaurantTable
 
 
 @admin.register(Restaurant)
@@ -9,6 +9,13 @@ class RestaurantAdmin(admin.ModelAdmin):
     prepopulated_fields = {"slug": ("name",)}
     list_filter = ("is_active", "is_accepting_orders")
     search_fields = ("name", "phone", "website", "facebook_url", "instagram_url")
+
+
+@admin.register(RestaurantTable)
+class RestaurantTableAdmin(admin.ModelAdmin):
+    list_display = ("label", "restaurant", "is_active", "sort_order")
+    list_filter = ("is_active", "restaurant")
+    search_fields = ("label", "restaurant__name")
 
 
 @admin.register(PlatformAuditLog)

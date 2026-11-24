@@ -34,7 +34,7 @@ class MeView(APIView):
             m
             for m in memberships
             if m.role
-            in ("owner", "admin", "kitchen", "delivery")
+            in ("owner", "admin", "kitchen", "waiter", "delivery")
         ]
         if len(staff) == 1:
             payload["active_restaurant"] = membership_payload(staff[0])

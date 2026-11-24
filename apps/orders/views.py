@@ -40,6 +40,9 @@ class OrderViewSet(viewsets.ModelViewSet):
             "delivery_address",
             "payment",
             "rating",
+            "table",
+            "placed_by",
+            "placed_by__staff_profile",
         )
         qs = qs.prefetch_related("items__modifiers")
 
@@ -89,6 +92,9 @@ class OrderViewSet(viewsets.ModelViewSet):
                 "delivery_address",
                 "payment",
                 "rating",
+                "table",
+                "placed_by",
+                "placed_by__staff_profile",
             )
             .prefetch_related("items__modifiers")
             .get(pk=order.pk)

@@ -90,6 +90,31 @@ class Restaurant(models.Model):
         return self.name
 
 
+class RestaurantTable(models.Model):
+    """Dine-in table / seat label for waiter POS (optional on orders)."""
+
+    restaurant = models.ForeignKey(
+        Restaurant,
+        on_delete=models.CASCADE,
+        related_name="tables",
+    )
+    label = models.CharField(max_length=40)
+    is_active = models.BooleanField(default=True)
+    sort_order = models.PositiveIntegerField(default=0)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["sort_order", "label"]
+        unique_together = ("restaurant", "label")
+        indexes = [
+            models.Index(fields=["restaurant", "is_active"]),
+        ]
+
+    def __str__(self):
+        return f"{self.restaurant_id}:{self.label}"
+
+
 class PlatformAuditLog(models.Model):
     """Immutable trail of platform-admin actions across tenants."""
 
