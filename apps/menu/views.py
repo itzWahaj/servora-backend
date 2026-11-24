@@ -11,7 +11,7 @@ from rest_framework.parsers import FormParser, MultiPartParser
 from rest_framework.response import Response
 
 from apps.accounts.permissions import IsAdminOrReadOnly, IsStaffOrAdmin
-from apps.accounts.tenancy import OPS_ROLES, resolve_restaurant
+from apps.accounts.tenancy import KANBAN_ROLES, OPS_ROLES, resolve_restaurant
 from apps.restaurant.models import Restaurant
 
 from .catalog import build_catalog_response, sync_catalog
@@ -288,8 +288,8 @@ class MenuItemViewSet(viewsets.ModelViewSet):
 
     @action(detail=True, methods=["post"])
     def toggle_availability(self, request, pk=None):
-        """Quick toggle for item availability (ops staff)."""
-        resolve_restaurant(request, required_roles=OPS_ROLES)
+        """Quick 86 / restock — owner/admin/kitchen (and other kanban staff)."""
+        resolve_restaurant(request, required_roles=KANBAN_ROLES)
         item = self.get_object()
         item.is_available = not item.is_available
         item.save(update_fields=["is_available"])
