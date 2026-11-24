@@ -65,6 +65,21 @@ class Order(models.Model):
         related_name="orders_placed",
         help_text="Staff user who placed a dine-in / counter order",
     )
+    rider = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="delivery_orders",
+        help_text="Assigned delivery staff for this order",
+    )
+    rider_latitude = models.DecimalField(
+        max_digits=9, decimal_places=6, blank=True, null=True
+    )
+    rider_longitude = models.DecimalField(
+        max_digits=9, decimal_places=6, blank=True, null=True
+    )
+    rider_location_updated_at = models.DateTimeField(blank=True, null=True)
 
     # Status & type
     status = models.CharField(max_length=20, choices=Status.choices, default=Status.PENDING, db_index=True)
@@ -77,6 +92,7 @@ class Order(models.Model):
     discount_amount = models.DecimalField(max_digits=8, decimal_places=2, default=0)
     tip_amount = models.DecimalField(max_digits=8, decimal_places=2, default=0)
     total = models.DecimalField(max_digits=10, decimal_places=2, default=0)
+    voucher_code = models.CharField(max_length=40, blank=True, default="")
 
     # Notes
     special_instructions = models.TextField(blank=True, default="")

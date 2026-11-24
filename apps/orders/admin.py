@@ -13,11 +13,18 @@ class OrderItemInline(admin.TabularInline):
 class OrderAdmin(admin.ModelAdmin):
     list_display = (
         "order_number", "customer", "restaurant", "status",
-        "order_type", "total", "placed_at",
+        "order_type", "rider", "total", "placed_at",
     )
     list_filter = ("status", "order_type", "restaurant")
-    search_fields = ("order_number", "customer__email")
-    readonly_fields = ("order_number", "placed_at", "confirmed_at", "delivered_at")
+    search_fields = ("order_number", "customer__email", "voucher_code")
+    readonly_fields = (
+        "order_number",
+        "placed_at",
+        "confirmed_at",
+        "delivered_at",
+        "rider_location_updated_at",
+    )
+    raw_id_fields = ("customer", "restaurant", "rider", "placed_by", "delivery_address")
     inlines = [OrderItemInline]
     date_hierarchy = "placed_at"
 

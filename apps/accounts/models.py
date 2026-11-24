@@ -170,6 +170,59 @@ class Address(models.Model):
         super().save(*args, **kwargs)
 
 
+class DevicePushToken(models.Model):
+    """
+    Expo / FCM push token for a signed-in user.
+    Upserted by the mobile app via POST /api/accounts/devices/.
+    """
+
+    class Platform(models.TextChoices):
+        IOS = "ios", "iOS"
+        ANDROID = "android", "Android"
+        WEB = "web", "Web"
+        UNKNOWN = "unknown", "Unknown"
+
+    class Provider(models.TextChoices):
+        EXPO = "expo", "Expo"
+        FCM = "fcm", "FCM"
+        APNS = "apns", "APNs"
+
+    user = models.ForeignKey(
+        User,
+        on_delete=models.CASCADE,
+        related_name="device_tokens",
+    )
+    token = models.CharField(max_length=255, db_index=True)
+    platform = models.CharField(
+        max_length=16,
+        choices=Platform.choices,
+        default=Platform.UNKNOWN,
+    )
+    provider = models.CharField(
+        max_length=16,
+        choices=Provider.choices,
+        default=Provider.EXPO,
+    )
+    is_active = models.BooleanField(default=True)
+    last_seen_at = models.DateTimeField(auto_now=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-last_seen_at"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["user", "token"],
+                name="uniq_user_device_token",
+            ),
+        ]
+        indexes = [
+            models.Index(fields=["token", "is_active"]),
+        ]
+
+    def __str__(self):
+        return f"{self.user_id}:{self.provider}:{self.token[:18]}"
+
+
 class RestaurantMembership(models.Model):
     """
     Links a user to a restaurant with a tenant role.

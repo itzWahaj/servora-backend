@@ -11,7 +11,9 @@ from apps.accounts.auth_views import (
     ThrottledTokenObtainPairView,
     ThrottledTokenRefreshView,
 )
+from apps.accounts.device_views import DeviceRegisterView
 from apps.accounts.google_auth import GoogleAuthView
+from apps.restaurant.voucher_views import VoucherValidateView
 
 
 urlpatterns = [
@@ -29,8 +31,30 @@ urlpatterns = [
     path("api/platform/", include("apps.restaurant.platform_urls")),
     path("api/restaurant/", include("apps.restaurant.urls")),
     path("api/menu/", include("apps.menu.urls")),
+    path(
+        "api/vouchers/validate/",
+        VoucherValidateView.as_view(),
+        name="voucher-validate",
+    ),
+    # Prefer explicit path before the orders router so it is not treated as a pk
+    path(
+        "api/orders/validate-voucher/",
+        VoucherValidateView.as_view(),
+        name="order-validate-voucher",
+    ),
     path("api/orders/", include("apps.orders.urls")),
     path("api/payments/", include("apps.payments.urls")),
+    # Mobile client also probes these device aliases
+    path(
+        "api/devices/register/",
+        DeviceRegisterView.as_view(),
+        name="devices-register",
+    ),
+    path(
+        "api/notifications/register/",
+        DeviceRegisterView.as_view(),
+        name="notifications-register",
+    ),
 ]
 
 if settings.DEBUG:

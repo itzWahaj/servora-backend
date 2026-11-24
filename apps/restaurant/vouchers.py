@@ -1,0 +1,81 @@
+"""
+Voucher lookup + discount calculation shared by validate + order create.
+
+Scope rule: every voucher is owned by one restaurant. Lookup always filters
+by restaurant_id, so the same code string can exist at multiple tenants
+without leaking discounts across restaurants.
+"""
+
+from decimal import Decimal, ROUND_HALF_UP
+
+from django.utils import timezone
+from rest_framework.exceptions import ValidationError
+
+from .models import Voucher
+
+
+def _money(value) -> Decimal:
+    return Decimal(str(value or 0)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+
+def get_active_voucher(restaurant_id: int, code: str) -> Voucher | None:
+    cleaned = (code or "").strip().upper()
+    if not cleaned:
+        return None
+    return (
+        Voucher.objects.filter(
+            restaurant_id=restaurant_id,
+            code__iexact=cleaned,
+            is_active=True,
+        )
+        .first()
+    )
+
+
+def compute_discount(voucher: Voucher, subtotal) -> Decimal:
+    sub = _money(subtotal)
+    if voucher.discount_type == Voucher.DiscountType.PERCENT:
+        raw = sub * (_money(voucher.discount_value) / Decimal("100"))
+        if voucher.max_discount is not None:
+            raw = min(raw, _money(voucher.max_discount))
+    else:
+        raw = _money(voucher.discount_value)
+    return max(Decimal("0.00"), min(raw, sub))
+
+
+def validate_voucher_for_subtotal(
+    *,
+    restaurant_id: int,
+    code: str,
+    subtotal,
+) -> tuple[Voucher, Decimal]:
+    """
+    Returns (voucher, discount_amount) or raises ValidationError.
+    """
+    voucher = get_active_voucher(restaurant_id, code)
+    if not voucher:
+        raise ValidationError({"code": "No active voucher matches that code."})
+
+    now = timezone.now()
+    if voucher.valid_from and now < voucher.valid_from:
+        raise ValidationError({"code": "This voucher is not valid yet."})
+    if voucher.valid_until and now > voucher.valid_until:
+        raise ValidationError({"code": "This voucher has expired."})
+    if voucher.max_uses is not None and voucher.uses_count >= voucher.max_uses:
+        raise ValidationError({"code": "This voucher has reached its usage limit."})
+
+    sub = _money(subtotal)
+    if sub < _money(voucher.min_subtotal):
+        raise ValidationError(
+            {
+                "code": (
+                    f"Minimum subtotal for this voucher is "
+                    f"Rs. {_money(voucher.min_subtotal)}."
+                )
+            }
+        )
+
+    discount = compute_discount(voucher, sub)
+    if discount <= 0:
+        raise ValidationError({"code": "This voucher does not apply a discount."})
+    return voucher, discount

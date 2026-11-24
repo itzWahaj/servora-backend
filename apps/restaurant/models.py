@@ -90,6 +90,78 @@ class Restaurant(models.Model):
         return self.name
 
 
+class Voucher(models.Model):
+    """
+    Per-restaurant promo code.
+    Validated by POST /api/vouchers/validate/ and applied on order create.
+    """
+
+    class DiscountType(models.TextChoices):
+        FIXED = "fixed", "Fixed amount"
+        PERCENT = "percent", "Percent off"
+
+    restaurant = models.ForeignKey(
+        Restaurant,
+        on_delete=models.CASCADE,
+        related_name="vouchers",
+    )
+    code = models.CharField(max_length=40)
+    description = models.CharField(max_length=200, blank=True, default="")
+    discount_type = models.CharField(
+        max_length=10,
+        choices=DiscountType.choices,
+        default=DiscountType.FIXED,
+    )
+    discount_value = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        help_text="PKR amount for fixed; 0–100 for percent",
+    )
+    max_discount = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        null=True,
+        blank=True,
+        help_text="Cap for percent discounts (PKR)",
+    )
+    min_subtotal = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        default=0,
+    )
+    max_uses = models.PositiveIntegerField(
+        null=True,
+        blank=True,
+        help_text="Null = unlimited redemptions",
+    )
+    uses_count = models.PositiveIntegerField(default=0)
+    is_active = models.BooleanField(default=True)
+    valid_from = models.DateTimeField(null=True, blank=True)
+    valid_until = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["restaurant", "code"],
+                name="uniq_restaurant_voucher_code",
+            ),
+        ]
+        indexes = [
+            models.Index(fields=["restaurant", "is_active"]),
+        ]
+
+    def __str__(self):
+        return f"{self.code} @ {self.restaurant_id}"
+
+    def save(self, *args, **kwargs):
+        if self.code:
+            self.code = self.code.strip().upper()
+        super().save(*args, **kwargs)
+
+
 class RestaurantTable(models.Model):
     """Dine-in table / seat label for waiter POS (optional on orders)."""
 

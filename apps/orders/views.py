@@ -1,10 +1,13 @@
+from django.utils import timezone
 from rest_framework import viewsets, permissions, status
 from rest_framework.decorators import action
 from rest_framework.response import Response
 
+from apps.accounts.models import RestaurantMembership, User
 from apps.accounts.permissions import IsOrderOwnerOrRestaurantStaff
 from apps.accounts.tenancy import (
     KANBAN_ROLES,
+    OPS_ROLES,
     get_membership,
     is_platform_admin,
     resolve_restaurant,
@@ -17,8 +20,26 @@ from .serializers import (
     OrderCreateSerializer,
     OrderStatusUpdateSerializer,
     OrderRatingSerializer,
+    OrderAssignRiderSerializer,
+    RiderLocationSerializer,
 )
 from .services import broadcast_order_event, maybe_cancel_stale_orders
+
+_ORDER_SELECT = (
+    "restaurant",
+    "customer",
+    "customer__customer_profile",
+    "customer__staff_profile",
+    "delivery_address",
+    "payment",
+    "rating",
+    "table",
+    "placed_by",
+    "placed_by__staff_profile",
+    "rider",
+    "rider__staff_profile",
+    "rider__customer_profile",
+)
 
 
 class OrderViewSet(viewsets.ModelViewSet):
@@ -32,18 +53,7 @@ class OrderViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         maybe_cancel_stale_orders()
 
-        qs = Order.objects.select_related(
-            "restaurant",
-            "customer",
-            "customer__customer_profile",
-            "customer__staff_profile",
-            "delivery_address",
-            "payment",
-            "rating",
-            "table",
-            "placed_by",
-            "placed_by__staff_profile",
-        )
+        qs = Order.objects.select_related(*_ORDER_SELECT)
         qs = qs.prefetch_related("items__modifiers")
 
         user = self.request.user
@@ -84,18 +94,7 @@ class OrderViewSet(viewsets.ModelViewSet):
         order = serializer.save()
         self._broadcast_order_event(order, "new_order")
         order = (
-            Order.objects.select_related(
-                "restaurant",
-                "customer",
-                "customer__customer_profile",
-                "customer__staff_profile",
-                "delivery_address",
-                "payment",
-                "rating",
-                "table",
-                "placed_by",
-                "placed_by__staff_profile",
-            )
+            Order.objects.select_related(*_ORDER_SELECT)
             .prefetch_related("items__modifiers")
             .get(pk=order.pk)
         )
@@ -103,6 +102,29 @@ class OrderViewSet(viewsets.ModelViewSet):
             OrderSerializer(order, context={"request": request}).data,
             status=status.HTTP_201_CREATED,
         )
+
+    def _assign_rider(self, order, rider_id):
+        membership = RestaurantMembership.objects.filter(
+            user_id=rider_id,
+            restaurant_id=order.restaurant_id,
+            role=RestaurantMembership.Role.DELIVERY,
+            is_active=True,
+        ).first()
+        if not membership:
+            return None, Response(
+                {"detail": "Rider must be an active delivery member of this restaurant."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        try:
+            rider = User.objects.get(pk=rider_id, is_active=True)
+        except User.DoesNotExist:
+            return None, Response(
+                {"detail": "Rider not found."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        order.rider = rider
+        order.save(update_fields=["rider"])
+        return rider, None
 
     @action(detail=True, methods=["patch"])
     def update_status(self, request, pk=None):
@@ -119,6 +141,12 @@ class OrderViewSet(viewsets.ModelViewSet):
 
         new_status = serializer.validated_data["status"]
         estimated = serializer.validated_data.get("estimated_delivery")
+        rider_id = serializer.validated_data.get("rider_id")
+
+        if rider_id is not None:
+            _, err = self._assign_rider(order, rider_id)
+            if err:
+                return err
 
         order.update_status(new_status)
         if estimated:
@@ -127,9 +155,93 @@ class OrderViewSet(viewsets.ModelViewSet):
 
         broadcast_order_event(order, "order_status_update")
 
+        order = (
+            Order.objects.select_related(*_ORDER_SELECT)
+            .prefetch_related("items__modifiers")
+            .get(pk=order.pk)
+        )
         return Response(
             OrderSerializer(order, context={"request": request}).data
         )
+
+    @action(detail=True, methods=["post"])
+    def assign_rider(self, request, pk=None):
+        """Ops: assign a delivery staff member to this order."""
+        order = self.get_object()
+        membership = get_membership(request.user, order.restaurant_id)
+        assign_roles = OPS_ROLES | {
+            RestaurantMembership.Role.KITCHEN,
+            RestaurantMembership.Role.WAITER,
+            RestaurantMembership.Role.DELIVERY,
+        }
+        if not membership or membership.role not in assign_roles:
+            return Response(
+                {"detail": "Not allowed."}, status=status.HTTP_403_FORBIDDEN
+            )
+        # Delivery staff may only self-assign
+        if (
+            membership.role == RestaurantMembership.Role.DELIVERY
+            and int(request.data.get("rider_id") or 0) != request.user.id
+        ):
+            return Response(
+                {"detail": "Delivery staff can only self-assign."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        serializer = OrderAssignRiderSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        _, err = self._assign_rider(order, serializer.validated_data["rider_id"])
+        if err:
+            return err
+
+        broadcast_order_event(order, "order_status_update")
+        order = (
+            Order.objects.select_related(*_ORDER_SELECT)
+            .prefetch_related("items__modifiers")
+            .get(pk=order.pk)
+        )
+        return Response(OrderSerializer(order, context={"request": request}).data)
+
+    @action(detail=True, methods=["post"])
+    def rider_location(self, request, pk=None):
+        """Delivery staff: publish live GPS for an assigned order."""
+        order = self.get_object()
+        membership = get_membership(request.user, order.restaurant_id)
+        is_ops = bool(membership and membership.role in OPS_ROLES)
+        is_assigned_rider = order.rider_id == request.user.id
+        is_delivery = bool(
+            membership and membership.role == RestaurantMembership.Role.DELIVERY
+        )
+        if not (is_ops or (is_delivery and (is_assigned_rider or not order.rider_id))):
+            return Response(
+                {"detail": "Not allowed."}, status=status.HTTP_403_FORBIDDEN
+            )
+
+        serializer = RiderLocationSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        if not order.rider_id and is_delivery:
+            order.rider = request.user
+
+        order.rider_latitude = serializer.validated_data["latitude"]
+        order.rider_longitude = serializer.validated_data["longitude"]
+        order.rider_location_updated_at = timezone.now()
+        order.save(
+            update_fields=[
+                "rider",
+                "rider_latitude",
+                "rider_longitude",
+                "rider_location_updated_at",
+            ]
+        )
+
+        broadcast_order_event(order, "rider_location_update")
+        order = (
+            Order.objects.select_related(*_ORDER_SELECT)
+            .prefetch_related("items__modifiers")
+            .get(pk=order.pk)
+        )
+        return Response(OrderSerializer(order, context={"request": request}).data)
 
     @action(detail=False, methods=["get"])
     def active(self, request):

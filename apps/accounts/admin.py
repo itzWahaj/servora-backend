@@ -8,6 +8,7 @@ from .models import (
     Address,
     FavoriteItem,
     RestaurantMembership,
+    DevicePushToken,
 )
 
 
@@ -60,3 +61,18 @@ class RestaurantMembershipAdmin(admin.ModelAdmin):
     list_filter = ("role", "is_active", "restaurant")
     search_fields = ("user__email", "restaurant__name", "restaurant__slug")
     raw_id_fields = ("user", "restaurant")
+
+
+@admin.register(DevicePushToken)
+class DevicePushTokenAdmin(admin.ModelAdmin):
+    list_display = (
+        "user",
+        "platform",
+        "provider",
+        "is_active",
+        "last_seen_at",
+        "created_at",
+    )
+    list_filter = ("platform", "provider", "is_active")
+    search_fields = ("user__email", "token")
+    raw_id_fields = ("user",)

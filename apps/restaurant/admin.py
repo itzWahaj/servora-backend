@@ -1,6 +1,6 @@
 from django.contrib import admin
 
-from .models import PlatformAuditLog, Restaurant, RestaurantTable
+from .models import PlatformAuditLog, Restaurant, RestaurantTable, Voucher
 
 
 @admin.register(Restaurant)
@@ -16,6 +16,25 @@ class RestaurantTableAdmin(admin.ModelAdmin):
     list_display = ("label", "restaurant", "is_active", "sort_order")
     list_filter = ("is_active", "restaurant")
     search_fields = ("label", "restaurant__name")
+
+
+@admin.register(Voucher)
+class VoucherAdmin(admin.ModelAdmin):
+    list_display = (
+        "code",
+        "restaurant",
+        "discount_type",
+        "discount_value",
+        "uses_count",
+        "max_uses",
+        "is_active",
+        "valid_until",
+    )
+    list_filter = ("is_active", "discount_type", "restaurant")
+    search_fields = ("code", "description", "restaurant__name")
+    raw_id_fields = ("restaurant",)
+    # Prefer restaurant ops API (/api/restaurant/vouchers/) for day-to-day use;
+    # Django admin remains a platform fallback.
 
 
 @admin.register(PlatformAuditLog)

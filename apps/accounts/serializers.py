@@ -3,7 +3,7 @@ from djoser.serializers import UserCreateSerializer as DjoserUserCreateSerialize
 from rest_framework import serializers
 
 from apps.orders.models import Order
-from .models import CustomerProfile, StaffProfile, Address, FavoriteItem
+from .models import CustomerProfile, StaffProfile, Address, FavoriteItem, DevicePushToken
 
 User = get_user_model()
 
@@ -130,3 +130,15 @@ class FavoriteItemSerializer(serializers.ModelSerializer):
 
 class FavoriteToggleSerializer(serializers.Serializer):
     menu_item_id = serializers.IntegerField()
+
+
+class DevicePushTokenSerializer(serializers.Serializer):
+    token = serializers.CharField(max_length=255)
+    platform = serializers.CharField(required=False, allow_blank=True, default="unknown")
+    provider = serializers.CharField(required=False, allow_blank=True, default="expo")
+
+    def validate_token(self, value):
+        cleaned = (value or "").strip()
+        if len(cleaned) < 8:
+            raise serializers.ValidationError("Invalid push token.")
+        return cleaned

@@ -26,6 +26,31 @@ def _payment_fields(serializer, obj):
     }
 
 
+def _rider_payload(obj):
+    rider = getattr(obj, "rider", None)
+    if not rider:
+        return None
+    name = ""
+    staff = getattr(rider, "staff_profile", None)
+    if staff and staff.full_name:
+        name = staff.full_name
+    else:
+        customer = getattr(rider, "customer_profile", None)
+        if customer and customer.full_name:
+            name = customer.full_name
+        else:
+            name = rider.email
+    return {
+        "id": rider.id,
+        "name": name,
+        "full_name": name,
+        "phone": rider.phone or "",
+        "latitude": obj.rider_latitude,
+        "longitude": obj.rider_longitude,
+        "location_updated_at": obj.rider_location_updated_at,
+    }
+
+
 class OrderItemModifierSerializer(serializers.ModelSerializer):
     class Meta:
         model = OrderItemModifier
@@ -96,6 +121,9 @@ class OrderSerializer(serializers.ModelSerializer):
     payment_transaction_id = serializers.SerializerMethodField()
     payment_proof_url = serializers.SerializerMethodField()
     rating = serializers.SerializerMethodField()
+    rider = serializers.SerializerMethodField()
+    rider_name = serializers.SerializerMethodField()
+    rider_phone = serializers.SerializerMethodField()
 
     class Meta:
         model = Order
@@ -104,18 +132,23 @@ class OrderSerializer(serializers.ModelSerializer):
             "restaurant_name", "delivery_address", "table_id", "table_label",
             "placed_by_id", "placed_by_name", "status", "status_display",
             "order_type", "subtotal", "delivery_fee", "tax_amount",
-            "discount_amount", "tip_amount", "total", "special_instructions",
+            "discount_amount", "tip_amount", "total", "voucher_code",
+            "special_instructions",
             "loyalty_points_awarded", "estimated_delivery", "placed_at",
             "confirmed_at", "preparing_at", "ready_at", "delivered_at",
             "cancelled_at", "items", "payment_id", "payment_method",
             "payment_status", "payment_transaction_id", "payment_proof_url",
-            "rating",
+            "rating", "rider", "rider_name", "rider_phone",
+            "rider_latitude", "rider_longitude", "rider_location_updated_at",
         )
         read_only_fields = (
             "id", "order_number", "customer", "table_id", "table_label",
             "placed_by_id", "placed_by_name", "subtotal", "tax_amount",
-            "total", "loyalty_points_awarded", "placed_at", "confirmed_at",
+            "discount_amount", "voucher_code", "total",
+            "loyalty_points_awarded", "placed_at", "confirmed_at",
             "preparing_at", "ready_at", "delivered_at", "cancelled_at",
+            "rider", "rider_name", "rider_phone",
+            "rider_latitude", "rider_longitude", "rider_location_updated_at",
         )
 
     def get_placed_by_name(self, obj):
@@ -147,6 +180,17 @@ class OrderSerializer(serializers.ModelSerializer):
         if not rating:
             return None
         return {"score": rating.score, "comment": rating.comment}
+
+    def get_rider(self, obj):
+        return _rider_payload(obj)
+
+    def get_rider_name(self, obj):
+        payload = _rider_payload(obj)
+        return payload["name"] if payload else None
+
+    def get_rider_phone(self, obj):
+        payload = _rider_payload(obj)
+        return payload["phone"] if payload else None
 
 
 class OrderListSerializer(serializers.ModelSerializer):
@@ -168,19 +212,25 @@ class OrderListSerializer(serializers.ModelSerializer):
     payment_transaction_id = serializers.SerializerMethodField()
     payment_proof_url = serializers.SerializerMethodField()
     rating = serializers.SerializerMethodField()
+    rider = serializers.SerializerMethodField()
+    rider_name = serializers.SerializerMethodField()
+    rider_phone = serializers.SerializerMethodField()
 
     class Meta:
         model = Order
         fields = (
             "id", "order_number", "status", "status_display",
             "order_type", "total", "subtotal", "delivery_fee", "tax_amount",
-            "discount_amount", "tip_amount", "placed_at", "estimated_delivery",
+            "discount_amount", "tip_amount", "voucher_code", "placed_at",
+            "estimated_delivery",
             "items_count", "items", "customer", "delivery_address",
             "restaurant_id", "restaurant_name",
             "table_id", "table_label", "placed_by_id", "placed_by_name",
             "payment_id", "payment_method", "payment_status",
             "payment_transaction_id", "payment_proof_url", "rating",
             "loyalty_points_awarded",
+            "rider", "rider_name", "rider_phone",
+            "rider_latitude", "rider_longitude", "rider_location_updated_at",
         )
 
     def get_placed_by_name(self, obj):
@@ -212,6 +262,17 @@ class OrderListSerializer(serializers.ModelSerializer):
         if not rating:
             return None
         return {"score": rating.score, "comment": rating.comment}
+
+    def get_rider(self, obj):
+        return _rider_payload(obj)
+
+    def get_rider_name(self, obj):
+        payload = _rider_payload(obj)
+        return payload["name"] if payload else None
+
+    def get_rider_phone(self, obj):
+        payload = _rider_payload(obj)
+        return payload["phone"] if payload else None
 
 
 # --- Order creation (from cart) ---
@@ -244,6 +305,9 @@ class OrderCreateSerializer(serializers.Serializer):
     )
     tip_amount = serializers.DecimalField(
         max_digits=8, decimal_places=2, required=False, default=0
+    )
+    voucher_code = serializers.CharField(
+        required=False, allow_blank=True, default=""
     )
     items = OrderItemCreateSerializer(many=True, min_length=1)
 
@@ -307,10 +371,14 @@ class OrderCreateSerializer(serializers.Serializer):
 
     @transaction.atomic
     def create(self, validated_data):
+        from apps.restaurant.models import Voucher
+        from apps.restaurant.vouchers import validate_voucher_for_subtotal
+
         user = self.context["request"].user
         items_data = validated_data.pop("items")
         tip_amount = validated_data.get("tip_amount") or 0
         restaurant = validated_data.pop("_restaurant")
+        raw_voucher = (validated_data.get("voucher_code") or "").strip()
 
         order = Order.objects.create(
             customer=user,
@@ -356,6 +424,25 @@ class OrderCreateSerializer(serializers.Serializer):
             ) * item_data["quantity"]
             order_item.save(update_fields=["total_price"])
 
+        # Apply voucher against item subtotal (before tax / fees)
+        if raw_voucher:
+            provisional_subtotal = sum(
+                item.total_price for item in order.items.all()
+            )
+            voucher, discount = validate_voucher_for_subtotal(
+                restaurant_id=restaurant.id,
+                code=raw_voucher,
+                subtotal=provisional_subtotal,
+            )
+            order.discount_amount = discount
+            order.voucher_code = voucher.code
+            order.save(update_fields=["discount_amount", "voucher_code"])
+            from django.db.models import F
+
+            Voucher.objects.filter(pk=voucher.pk).update(
+                uses_count=F("uses_count") + 1
+            )
+
         order.calculate_totals()
         return order
 
@@ -364,6 +451,16 @@ class OrderStatusUpdateSerializer(serializers.Serializer):
     """For admin to update order status."""
     status = serializers.ChoiceField(choices=Order.Status.choices)
     estimated_delivery = serializers.DateTimeField(required=False, allow_null=True)
+    rider_id = serializers.IntegerField(required=False, allow_null=True)
+
+
+class OrderAssignRiderSerializer(serializers.Serializer):
+    rider_id = serializers.IntegerField()
+
+
+class RiderLocationSerializer(serializers.Serializer):
+    latitude = serializers.DecimalField(max_digits=9, decimal_places=6)
+    longitude = serializers.DecimalField(max_digits=9, decimal_places=6)
 
 
 class OrderRatingSerializer(serializers.Serializer):

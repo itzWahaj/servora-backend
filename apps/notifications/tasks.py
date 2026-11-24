@@ -43,34 +43,70 @@ def send_order_confirmation_email(self, order_id):
 @shared_task(bind=True, max_retries=3)
 def send_push_notification(self, user_id, title, body, data=None):
     """
-    Send push notification via Expo Push API.
-    Requires expo push tokens stored in user profile.
+    Send push notification via Expo Push API to all active device tokens.
     """
     import requests
 
-    try:
-        from apps.accounts.models import User
-        user = User.objects.get(id=user_id)
+    from apps.accounts.models import DevicePushToken
 
-        # Get push token (would be stored on CustomerProfile in a real app)
-        push_token = getattr(user, "expo_push_token", None)
-        if not push_token:
+    try:
+        tokens = list(
+            DevicePushToken.objects.filter(
+                user_id=user_id,
+                is_active=True,
+                provider=DevicePushToken.Provider.EXPO,
+            ).values_list("token", flat=True)
+        )
+        if not tokens:
             logger.warning(f"No push token for user {user_id}")
             return
 
-        response = requests.post(
-            "https://exp.host/--/api/v2/push/send",
-            json={
-                "to": push_token,
+        messages = [
+            {
+                "to": token,
                 "title": title,
                 "body": body,
                 "data": data or {},
                 "sound": "default",
+            }
+            for token in tokens
+        ]
+        response = requests.post(
+            "https://exp.host/--/api/v2/push/send",
+            json=messages if len(messages) > 1 else messages[0],
+            headers={
+                "Content-Type": "application/json",
+                "Accept": "application/json",
             },
-            headers={"Content-Type": "application/json"},
             timeout=10,
         )
-        logger.info(f"Push notification sent to user {user_id}: {response.status_code}")
+        # Deactivate clearly invalid Expo tokens
+        try:
+            payload = response.json()
+            results = payload.get("data")
+            if isinstance(results, dict):
+                results = [results]
+            if isinstance(results, list):
+                for token, result in zip(tokens, results):
+                    if not isinstance(result, dict):
+                        continue
+                    err = (result.get("details") or {}).get("error") or result.get(
+                        "message", ""
+                    )
+                    if result.get("status") == "error" and (
+                        "DeviceNotRegistered" in str(err)
+                        or "InvalidCredentials" in str(err)
+                    ):
+                        DevicePushToken.objects.filter(
+                            user_id=user_id, token=token
+                        ).update(is_active=False)
+        except Exception:
+            pass
+
+        logger.info(
+            f"Push notification sent to user {user_id}: "
+            f"{response.status_code} ({len(tokens)} device(s))"
+        )
     except Exception as exc:
         logger.error(f"Failed to send push notification to user {user_id}: {exc}")
         raise self.retry(exc=exc, countdown=30)
@@ -82,11 +118,11 @@ def send_order_status_notification(order_id, new_status):
     from apps.orders.models import Order
 
     status_messages = {
-        Order.Status.CONFIRMED: "Your order has been confirmed! 🎉",
-        Order.Status.PREPARING: "Your order is being prepared! 👨‍🍳",
-        Order.Status.READY: "Your order is ready! 📦",
-        Order.Status.OUT_FOR_DELIVERY: "Your order is on the way! 🛵",
-        Order.Status.DELIVERED: "Your order has been delivered! Enjoy! 🎊",
+        Order.Status.CONFIRMED: "Your order has been confirmed!",
+        Order.Status.PREPARING: "Your order is being prepared!",
+        Order.Status.READY: "Your order is ready!",
+        Order.Status.OUT_FOR_DELIVERY: "Your order is on the way!",
+        Order.Status.DELIVERED: "Your order has been delivered! Enjoy!",
         Order.Status.CANCELLED: "Your order has been cancelled.",
     }
 
