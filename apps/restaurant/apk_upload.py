@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 import logging
+import re
+import shutil
 import tempfile
 import uuid
+from pathlib import Path
 
 from django.conf import settings
+from django.core.files import File
 from django.core.files.storage import default_storage
 from django.utils.text import get_valid_filename
 from rest_framework import status
@@ -17,12 +21,140 @@ from .models import Restaurant
 logger = logging.getLogger(__name__)
 
 MAX_APK_BYTES = 150 * 1024 * 1024  # 150 MB
+# Keep under Vercel ~4.5MB request body limit (with multipart overhead).
+CHUNK_MAX_BYTES = 3 * 1024 * 1024
+UPLOAD_ID_RE = re.compile(r"^[a-f0-9-]{36}$", re.I)
 ALLOWED_APK_TYPES = {
     "application/vnd.android.package-archive",
     "application/octet-stream",
     "application/java-archive",
     "application/zip",
 }
+
+
+def _chunk_root() -> Path:
+    root = Path(tempfile.gettempdir()) / "foodies_apk_chunks"
+    root.mkdir(parents=True, exist_ok=True)
+    return root
+
+
+def chunk_session_dir(restaurant_id: int, upload_id: str) -> Path:
+    if not UPLOAD_ID_RE.match(upload_id or ""):
+        raise ValueError("Invalid upload_id")
+    path = _chunk_root() / f"r{restaurant_id}" / upload_id
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def save_apk_chunk(
+    *,
+    restaurant_id: int,
+    upload_id: str,
+    chunk_index: int,
+    total_chunks: int,
+    total_size: int,
+    filename: str,
+    chunk_file,
+) -> dict:
+    """Persist one chunk; returns progress payload (does not finalize)."""
+    if total_chunks < 1 or total_chunks > 512:
+        raise ValueError("Invalid total_chunks")
+    if chunk_index < 0 or chunk_index >= total_chunks:
+        raise ValueError("Invalid chunk_index")
+    if total_size < 1 or total_size > MAX_APK_BYTES:
+        raise ValueError(f"APK must be between 1 byte and {MAX_APK_BYTES} bytes")
+
+    size = getattr(chunk_file, "size", None)
+    if size is not None and size > CHUNK_MAX_BYTES + 64 * 1024:
+        raise ValueError("Chunk too large")
+
+    session = chunk_session_dir(restaurant_id, upload_id)
+    meta_path = session / "meta.txt"
+    if not meta_path.exists():
+        safe = get_valid_filename(filename) or "app.apk"
+        if not safe.lower().endswith(".apk"):
+            safe = f"{safe}.apk"
+        meta_path.write_text(
+            f"{total_chunks}\n{total_size}\n{safe}\n", encoding="utf-8"
+        )
+    else:
+        stored_total, stored_size, _ = meta_path.read_text(encoding="utf-8").split(
+            "\n", 2
+        )
+        if int(stored_total) != total_chunks or int(stored_size) != total_size:
+            raise ValueError("Chunk session metadata mismatch")
+
+    part_path = session / f"part_{chunk_index:05d}"
+    with open(part_path, "wb") as out:
+        for block in chunk_file.chunks():
+            out.write(block)
+
+    received = sorted(session.glob("part_*"))
+    return {
+        "upload_id": upload_id,
+        "chunk_index": chunk_index,
+        "received_chunks": len(received),
+        "total_chunks": total_chunks,
+        "complete": len(received) >= total_chunks,
+    }
+
+
+def assemble_apk_chunks_to_path(
+    *,
+    restaurant_id: int,
+    upload_id: str,
+) -> tuple[Path, str, int]:
+    """
+    Concatenate chunk parts on disk.
+    Returns (assembled_path, filename, total_size). Caller must cleanup session.
+    """
+    session = chunk_session_dir(restaurant_id, upload_id)
+    meta_path = session / "meta.txt"
+    if not meta_path.exists():
+        raise FileNotFoundError("Upload session not found or expired")
+    total_chunks_s, total_size_s, filename = meta_path.read_text(
+        encoding="utf-8"
+    ).split("\n", 2)
+    total_chunks = int(total_chunks_s)
+    total_size = int(total_size_s)
+    filename = (filename or "app.apk").strip() or "app.apk"
+
+    parts = [session / f"part_{i:05d}" for i in range(total_chunks)]
+    missing = [p.name for p in parts if not p.exists()]
+    if missing:
+        raise FileNotFoundError(f"Missing chunks: {', '.join(missing[:5])}")
+
+    assembled = session / "assembled.apk"
+    written = 0
+    with open(assembled, "wb") as out:
+        for part in parts:
+            with open(part, "rb") as inp:
+                shutil.copyfileobj(inp, out, length=1024 * 1024)
+            written += part.stat().st_size
+
+    if written != total_size:
+        raise ValueError(
+            f"Assembled size {written} does not match declared {total_size}"
+        )
+    return assembled, filename, total_size
+
+
+def cleanup_apk_chunks(restaurant_id: int, upload_id: str) -> None:
+    try:
+        session = _chunk_root() / f"r{restaurant_id}" / upload_id
+        if session.exists():
+            shutil.rmtree(session, ignore_errors=True)
+    except Exception:
+        logger.exception("Failed to cleanup APK chunk session %s", upload_id)
+
+
+class _DiskUpload(File):
+    """File wrapper with content_type for APK save helpers."""
+
+    def __init__(self, file, name: str, size: int):
+        super().__init__(file, name=name)
+        self.size = size
+        self.content_type = "application/vnd.android.package-archive"
 
 
 def absolute_media_url(request, url: str) -> str:
@@ -111,7 +243,14 @@ def save_android_apk(
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        parsed = extract_apk_metadata(upload)
+        # Skip manifest parse for huge builds — keeps finalize under proxy timeouts.
+        parsed = {}
+        if not upload.size or upload.size <= 40 * 1024 * 1024:
+            parsed = extract_apk_metadata(upload)
+        else:
+            logger.info(
+                "Skipping APK metadata parse for %s byte upload", upload.size
+            )
 
         # Form values override parse; parse fills blanks.
         form_version = (version or "").strip()

@@ -23,7 +23,13 @@ from apps.accounts.models import RestaurantMembership, StaffProfile
 from apps.accounts.permissions import IsPlatformAdmin
 from apps.menu.models import Category, MenuItem
 from apps.orders.models import Order
-from apps.restaurant.apk_upload import save_android_apk
+from apps.restaurant.apk_upload import (
+    cleanup_apk_chunks,
+    assemble_apk_chunks_to_path,
+    save_android_apk,
+    save_apk_chunk,
+    _DiskUpload,
+)
 from apps.restaurant.models import PlatformAuditLog, Restaurant
 from apps.restaurant.platform_audit import log_platform_action
 from apps.restaurant.serializers import RestaurantSerializer
@@ -63,7 +69,9 @@ class PlatformRestaurantUpdateSerializer(serializers.Serializer):
     instagram_url = serializers.URLField(required=False, allow_blank=True)
     maps_url = serializers.URLField(required=False, allow_blank=True)
     logo_url = serializers.URLField(required=False, allow_blank=True)
-    android_apk_url = serializers.URLField(required=False, allow_blank=True)
+    android_apk_url = serializers.URLField(
+        required=False, allow_blank=True, max_length=500
+    )
     android_app_version = serializers.CharField(
         required=False, allow_blank=True, max_length=32
     )
@@ -448,6 +456,32 @@ class PlatformRestaurantViewSet(viewsets.ViewSet):
         )
         return Response(_enrich_restaurant(restaurant))
 
+    def _android_apk_after_save(self, request, restaurant, before, result):
+        restaurant.refresh_from_db()
+        changed = {
+            k: {"from": before[k], "to": getattr(restaurant, k)}
+            for k in before
+            if before[k] != getattr(restaurant, k)
+        }
+        if changed:
+            log_platform_action(
+                request=request,
+                action=PlatformAuditLog.Action.RESTAURANT_UPDATED,
+                summary=f"Updated Android APK for '{restaurant.name}'",
+                restaurant=restaurant,
+                metadata={
+                    "changed": changed,
+                    "apk_meta": (result.data or {}).get("apk_meta")
+                    if hasattr(result, "data")
+                    else None,
+                },
+            )
+        payload = _enrich_restaurant(restaurant)
+        if hasattr(result, "data") and isinstance(result.data, dict):
+            payload["apk_meta_parsed"] = bool(result.data.get("apk_meta_parsed"))
+            payload["apk_meta"] = result.data.get("apk_meta") or {}
+        return Response(payload)
+
     @action(
         detail=True,
         methods=["post"],
@@ -484,31 +518,106 @@ class PlatformRestaurantViewSet(viewsets.ViewSet):
         )
         if result.status_code >= 400:
             return result
+        return self._android_apk_after_save(request, restaurant, before, result)
 
-        restaurant.refresh_from_db()
-        changed = {
-            k: {"from": before[k], "to": getattr(restaurant, k)}
-            for k in before
-            if before[k] != getattr(restaurant, k)
-        }
-        if changed:
-            log_platform_action(
-                request=request,
-                action=PlatformAuditLog.Action.RESTAURANT_UPDATED,
-                summary=f"Updated Android APK for '{restaurant.name}'",
-                restaurant=restaurant,
-                metadata={
-                    "changed": changed,
-                    "apk_meta": (result.data or {}).get("apk_meta")
-                    if hasattr(result, "data")
-                    else None,
-                },
+    @action(
+        detail=True,
+        methods=["post"],
+        url_path="android-apk-chunk",
+        parser_classes=[MultiPartParser, FormParser],
+    )
+    def android_apk_chunk(self, request, pk=None):
+        """
+        Accept one APK chunk (≤3MB). Used for large builds that exceed the
+        Vercel admin proxy body limit. Finalize with android-apk-complete/.
+        """
+        restaurant = get_object_or_404(Restaurant, pk=pk)
+        upload_id = (request.data.get("upload_id") or "").strip()
+        chunk_file = request.FILES.get("chunk") or request.FILES.get("file")
+        if not chunk_file:
+            return Response(
+                {"detail": "Missing chunk file."},
+                status=status.HTTP_400_BAD_REQUEST,
             )
-        payload = _enrich_restaurant(restaurant)
-        if hasattr(result, "data") and isinstance(result.data, dict):
-            payload["apk_meta_parsed"] = bool(result.data.get("apk_meta_parsed"))
-            payload["apk_meta"] = result.data.get("apk_meta") or {}
-        return Response(payload)
+        try:
+            chunk_index = int(request.data.get("chunk_index"))
+            total_chunks = int(request.data.get("total_chunks"))
+            total_size = int(request.data.get("total_size"))
+            progress = save_apk_chunk(
+                restaurant_id=restaurant.id,
+                upload_id=upload_id,
+                chunk_index=chunk_index,
+                total_chunks=total_chunks,
+                total_size=total_size,
+                filename=(request.data.get("filename") or chunk_file.name or "app.apk"),
+                chunk_file=chunk_file,
+            )
+        except (TypeError, ValueError) as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        except Exception as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(progress)
+
+    @action(
+        detail=True,
+        methods=["post"],
+        url_path="android-apk-complete",
+        parser_classes=[JSONParser, FormParser, MultiPartParser],
+    )
+    @transaction.atomic
+    def android_apk_complete(self, request, pk=None):
+        """Assemble previously uploaded chunks and publish the APK URL."""
+        restaurant = get_object_or_404(Restaurant, pk=pk)
+        upload_id = (request.data.get("upload_id") or "").strip()
+        if not upload_id:
+            return Response(
+                {"detail": "upload_id is required."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        version = request.data.get("version")
+        if version is None:
+            version = request.data.get("android_app_version")
+        package_name = request.data.get("package_name")
+        if package_name is None:
+            package_name = request.data.get("android_package_name")
+
+        before = {
+            "android_apk_url": restaurant.android_apk_url,
+            "android_app_version": restaurant.android_app_version,
+            "android_package_name": restaurant.android_package_name,
+        }
+        assembled_path = None
+        try:
+            assembled_path, filename, total_size = assemble_apk_chunks_to_path(
+                restaurant_id=restaurant.id,
+                upload_id=upload_id,
+            )
+            with open(assembled_path, "rb") as fh:
+                upload = _DiskUpload(fh, name=filename, size=total_size)
+                result = save_android_apk(
+                    request,
+                    restaurant,
+                    upload=upload,
+                    version=version,
+                    package_name=package_name,
+                )
+        except FileNotFoundError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_404_NOT_FOUND)
+        except ValueError as exc:
+            cleanup_apk_chunks(restaurant.id, upload_id)
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        except Exception as exc:
+            cleanup_apk_chunks(restaurant.id, upload_id)
+            return Response(
+                {"detail": f"Failed to finalize APK: {exc}"},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            )
+        finally:
+            cleanup_apk_chunks(restaurant.id, upload_id)
+
+        if result.status_code >= 400:
+            return result
+        return self._android_apk_after_save(request, restaurant, before, result)
 
     @action(detail=True, methods=["post"], url_path="owners")
     @transaction.atomic

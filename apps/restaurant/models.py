@@ -38,6 +38,7 @@ class Restaurant(models.Model):
 
     # Per-tenant Android guest app (white-label APK / store listing)
     android_apk_url = models.URLField(
+        max_length=500,
         blank=True,
         default="",
         help_text="Direct APK download or Play Store URL for this restaurant only",
