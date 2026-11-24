@@ -20,9 +20,10 @@ from .models import Restaurant
 
 logger = logging.getLogger(__name__)
 
-MAX_APK_BYTES = 150 * 1024 * 1024  # 150 MB
+MAX_APK_BYTES = 512 * 1024 * 1024  # 512 MB (chunked through admin proxy)
 # Keep under Vercel ~4.5MB request body limit (with multipart overhead).
 CHUNK_MAX_BYTES = 3 * 1024 * 1024
+MAX_CHUNKS = 400  # ~512MB / 3MB with headroom
 UPLOAD_ID_RE = re.compile(r"^[a-f0-9-]{36}$", re.I)
 ALLOWED_APK_TYPES = {
     "application/vnd.android.package-archive",
@@ -57,12 +58,14 @@ def save_apk_chunk(
     chunk_file,
 ) -> dict:
     """Persist one chunk; returns progress payload (does not finalize)."""
-    if total_chunks < 1 or total_chunks > 512:
+    if total_chunks < 1 or total_chunks > MAX_CHUNKS:
         raise ValueError("Invalid total_chunks")
     if chunk_index < 0 or chunk_index >= total_chunks:
         raise ValueError("Invalid chunk_index")
     if total_size < 1 or total_size > MAX_APK_BYTES:
-        raise ValueError(f"APK must be between 1 byte and {MAX_APK_BYTES} bytes")
+        raise ValueError(
+            f"APK must be {MAX_APK_BYTES // (1024 * 1024)} MB or smaller."
+        )
 
     size = getattr(chunk_file, "size", None)
     if size is not None and size > CHUNK_MAX_BYTES + 64 * 1024:
@@ -173,43 +176,53 @@ def _rewind(upload) -> None:
         pass
 
 
-def extract_apk_metadata(upload) -> dict[str, str]:
+def _meta_from_apk_path(path: str) -> dict[str, str]:
+    from pyaxmlparser import APK
+
+    apk = APK(path)
+    package = (getattr(apk, "package", None) or "").strip()
+    version = (getattr(apk, "version_name", None) or "").strip()
+    if not version and hasattr(apk, "get_androidversion_name"):
+        try:
+            version = (apk.get_androidversion_name() or "").strip()
+        except Exception:
+            pass
+    meta: dict[str, str] = {}
+    if package:
+        meta["package_name"] = package[:200]
+    if version:
+        meta["version"] = version[:32]
+    return meta
+
+
+def extract_apk_metadata(upload, *, disk_path: str | None = None) -> dict[str, str]:
     """
     Read package name + versionName from an uploaded APK (AndroidManifest).
+    Prefer disk_path when available (chunked assemble) to avoid a second full copy.
     Returns {} if parsing fails or pyaxmlparser is unavailable.
     """
     try:
-        from pyaxmlparser import APK
+        from pyaxmlparser import APK  # noqa: F401 — presence check
     except ImportError:
         logger.warning("pyaxmlparser not installed — APK autofill skipped")
         return {}
 
-    _rewind(upload)
     try:
+        if disk_path:
+            return _meta_from_apk_path(disk_path)
+
+        _rewind(upload)
         with tempfile.NamedTemporaryFile(suffix=".apk", delete=True) as tmp:
             for chunk in upload.chunks():
                 tmp.write(chunk)
             tmp.flush()
-            apk = APK(tmp.name)
-            package = (getattr(apk, "package", None) or "").strip()
-            version = (getattr(apk, "version_name", None) or "").strip()
-            # Some builds expose version via get_androidversion_name()
-            if not version and hasattr(apk, "get_androidversion_name"):
-                try:
-                    version = (apk.get_androidversion_name() or "").strip()
-                except Exception:
-                    pass
-            meta: dict[str, str] = {}
-            if package:
-                meta["package_name"] = package[:200]
-            if version:
-                meta["version"] = version[:32]
-            return meta
+            return _meta_from_apk_path(tmp.name)
     except Exception:
         logger.exception("Failed to parse APK metadata for autofill")
         return {}
     finally:
-        _rewind(upload)
+        if not disk_path:
+            _rewind(upload)
 
 
 def save_android_apk(
@@ -220,11 +233,12 @@ def save_android_apk(
     apk_url: str | None = None,
     version: str | None = None,
     package_name: str | None = None,
+    disk_path: str | None = None,
 ) -> Response:
     """
     Accept either a multipart APK file or an external URL (Play / CDN).
-    On file upload, version + package are auto-filled from the APK when possible.
-    Explicit form values still win over parsed metadata.
+    On file upload, version + package are always auto-filled from the APK when
+    pyaxmlparser can read the manifest. Explicit form values still win.
     """
     update_fields: list[str] = []
     parsed: dict[str, str] = {}
@@ -239,18 +253,16 @@ def save_android_apk(
             )
         if upload.size and upload.size > MAX_APK_BYTES:
             return Response(
-                {"detail": "APK must be 150 MB or smaller."},
+                {
+                    "detail": (
+                        f"APK must be {MAX_APK_BYTES // (1024 * 1024)} MB or smaller."
+                    )
+                },
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        # Skip manifest parse for huge builds — keeps finalize under proxy timeouts.
-        parsed = {}
-        if not upload.size or upload.size <= 40 * 1024 * 1024:
-            parsed = extract_apk_metadata(upload)
-        else:
-            logger.info(
-                "Skipping APK metadata parse for %s byte upload", upload.size
-            )
+        # Always try to autofill version + package (works for 100MB+ builds).
+        parsed = extract_apk_metadata(upload, disk_path=disk_path)
 
         # Form values override parse; parse fills blanks.
         form_version = (version or "").strip()

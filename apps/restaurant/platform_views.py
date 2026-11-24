@@ -600,6 +600,7 @@ class PlatformRestaurantViewSet(viewsets.ViewSet):
                     upload=upload,
                     version=version,
                     package_name=package_name,
+                    disk_path=str(assembled_path),
                 )
         except FileNotFoundError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_404_NOT_FOUND)
