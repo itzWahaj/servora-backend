@@ -31,6 +31,13 @@ class WaiterOrderCreateSerializer(serializers.Serializer):
     special_instructions = serializers.CharField(
         required=False, allow_blank=True, default=""
     )
+    payment_method = serializers.ChoiceField(
+        choices=Payment.Method.choices,
+        required=False,
+        default=Payment.Method.COD,
+    )
+    # True = paid at counter now; False = bill later (payment stays pending)
+    settle_now = serializers.BooleanField(required=False, default=False)
     items = OrderItemCreateSerializer(many=True, min_length=1)
 
     def validate(self, attrs):
@@ -159,16 +166,29 @@ class WaiterOrderCreateSerializer(serializers.Serializer):
             ) * item_data["quantity"]
             order_item.save(update_fields=["total_price"])
 
-        order.calculate_totals()
+        method = validated_data.get("payment_method") or Payment.Method.COD
+        settle_now = bool(validated_data.get("settle_now"))
+        order.calculate_totals(payment_method=method)
 
-        # Default COD for counter / table service
+        prefix = "COD" if method == Payment.Method.COD else method.upper()[:12]
         Payment.objects.create(
             order=order,
-            method=Payment.Method.COD,
+            method=method,
             amount=order.total,
-            transaction_id=f"COD-{uuid.uuid4().hex[:8].upper()}",
-            status=Payment.Status.COMPLETED,
-            paid_at=timezone.now(),
-            gateway_response={"message": "Dine-in COD"},
+            transaction_id=f"{prefix}-{uuid.uuid4().hex[:8].upper()}",
+            status=(
+                Payment.Status.COMPLETED if settle_now else Payment.Status.PENDING
+            ),
+            paid_at=timezone.now() if settle_now else None,
+            gateway_response={
+                "message": (
+                    "Dine-in paid at till"
+                    if settle_now
+                    else "Dine-in — bill open, pay after eating"
+                ),
+                "payment_method": method,
+                "settle_now": settle_now,
+                "bill_open": not settle_now,
+            },
         )
         return order

@@ -144,10 +144,25 @@ class Order(models.Model):
             self.loyalty_points_awarded = pts
             self.save(update_fields=["loyalty_points_awarded"])
 
-    def calculate_totals(self):
+    def tax_rate_for_payment(self, payment_method: str | None = None):
+        """Cash / COD → restaurant tax_rate; digital wallets → digital_tax_rate."""
+        method = (payment_method or "").strip().lower()
+        if method and method != "cod":
+            return self.restaurant.digital_tax_rate
+        return self.restaurant.tax_rate
+
+    def calculate_totals(self, payment_method: str | None = None):
         """Recalculate order totals from items (includes tip)."""
         self.subtotal = sum(item.total_price for item in self.items.all())
-        self.tax_amount = self.subtotal * self.restaurant.tax_rate
+        if payment_method is None:
+            from apps.payments.models import Payment
+
+            try:
+                payment_method = self.payment.method
+            except Payment.DoesNotExist:
+                payment_method = None
+        rate = self.tax_rate_for_payment(payment_method)
+        self.tax_amount = self.subtotal * rate
         self.total = (
             self.subtotal
             + self.delivery_fee
