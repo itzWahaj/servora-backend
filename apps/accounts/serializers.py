@@ -16,6 +16,60 @@ class UserCreateSerializer(DjoserUserCreateSerializer):
     class Meta(DjoserUserCreateSerializer.Meta):
         model = User
         fields = ("id", "email", "phone", "password", "full_name", "role")
+        extra_kwargs = {
+            **getattr(DjoserUserCreateSerializer.Meta, "extra_kwargs", {}),
+            "email": {
+                "error_messages": {
+                    "unique": (
+                        "An account with this email already exists. Sign in instead."
+                    ),
+                }
+            },
+            "phone": {
+                "error_messages": {
+                    "unique": (
+                        "This phone number is already registered with another account."
+                    ),
+                }
+            },
+        }
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        # Drop default UniqueValidator on phone so validate_phone can name the
+        # existing email ("…already registered with user@x.com").
+        phone_field = self.fields.get("phone")
+        if phone_field is not None:
+            phone_field.validators = [
+                v
+                for v in phone_field.validators
+                if v.__class__.__name__ != "UniqueValidator"
+            ]
+
+    def validate_email(self, value):
+        email = (value or "").strip().lower()
+        if not email:
+            raise serializers.ValidationError("Email is required.")
+        if User.objects.filter(email__iexact=email).exists():
+            raise serializers.ValidationError(
+                "An account with this email already exists. Sign in instead."
+            )
+        return email
+
+    def validate_phone(self, value):
+        phone = (value or "").strip()
+        if not phone:
+            return phone
+        existing = User.objects.filter(phone=phone).first()
+        if existing:
+            if existing.email:
+                raise serializers.ValidationError(
+                    f"This phone number is already registered with {existing.email}."
+                )
+            raise serializers.ValidationError(
+                "This phone number is already registered. Sign in or use a different number."
+            )
+        return phone
 
     def validate_role(self, value):
         # Public signup is customers only; staff/owners are provisioned by platform/ops.

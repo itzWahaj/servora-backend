@@ -2,12 +2,14 @@
 
 from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView
 
+from apps.accounts.auth_serializers import ClearTokenObtainPairSerializer
 from config.throttling import AuthRateThrottle
 
 
 class ThrottledTokenObtainPairView(TokenObtainPairView):
     """JWT login — limited to reduce brute-force attempts."""
 
+    serializer_class = ClearTokenObtainPairSerializer
     throttle_classes = [AuthRateThrottle]
 
 
