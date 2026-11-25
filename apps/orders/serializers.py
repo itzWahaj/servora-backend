@@ -289,6 +289,8 @@ class OrderItemCreateSerializer(serializers.Serializer):
     # allow_blank: clients often send "" for unused notes
     notes = serializers.CharField(required=False, allow_blank=True, default="")
     modifiers = OrderItemModifierCreateSerializer(many=True, required=False, default=[])
+    # Optional loyalty reward — item is free; points deducted at order create.
+    loyalty_reward_id = serializers.IntegerField(required=False, allow_null=True)
 
 
 class OrderCreateSerializer(serializers.Serializer):
@@ -327,6 +329,10 @@ class OrderCreateSerializer(serializers.Serializer):
                 {"restaurant_id": "Restaurant is not accepting orders."}
             )
 
+        from apps.accounts.models import CustomerProfile, LoyaltyReward
+
+        reward_points_needed = 0
+
         for item_data in attrs["items"]:
             try:
                 menu_item = MenuItem.objects.select_related("category").get(
@@ -345,24 +351,78 @@ class OrderCreateSerializer(serializers.Serializer):
                         )
                     }
                 )
-            for mod_data in item_data.get("modifiers", []):
-                try:
-                    modifier = ItemModifier.objects.select_related("menu_item").get(
-                        id=mod_data["modifier_id"]
-                    )
-                except ItemModifier.DoesNotExist:
+
+            reward_id = item_data.get("loyalty_reward_id")
+            if reward_id:
+                if item_data.get("quantity", 1) != 1:
                     raise serializers.ValidationError(
-                        {"items": f"Modifier {mod_data['modifier_id']} not found."}
+                        {"items": "Reward items must have quantity 1."}
                     )
-                if modifier.menu_item_id != menu_item.id:
+                if item_data.get("modifiers"):
+                    raise serializers.ValidationError(
+                        {"items": "Reward items cannot include modifiers."}
+                    )
+                reward = (
+                    LoyaltyReward.objects.select_related("menu_item")
+                    .filter(
+                        pk=reward_id,
+                        restaurant_id=restaurant_id,
+                        is_active=True,
+                    )
+                    .first()
+                )
+                if not reward:
+                    raise serializers.ValidationError(
+                        {"items": f"Reward {reward_id} not found."}
+                    )
+                if reward.menu_item_id != menu_item.id:
                     raise serializers.ValidationError(
                         {
                             "items": (
-                                f"Modifier {modifier.id} does not belong to "
+                                f"Reward {reward.id} is not linked to "
                                 f"menu item {menu_item.id}."
                             )
                         }
                     )
+                item_data["_loyalty_reward"] = reward
+                reward_points_needed += reward.points_cost
+            else:
+                for mod_data in item_data.get("modifiers", []):
+                    try:
+                        modifier = ItemModifier.objects.select_related("menu_item").get(
+                            id=mod_data["modifier_id"]
+                        )
+                    except ItemModifier.DoesNotExist:
+                        raise serializers.ValidationError(
+                            {"items": f"Modifier {mod_data['modifier_id']} not found."}
+                        )
+                    if modifier.menu_item_id != menu_item.id:
+                        raise serializers.ValidationError(
+                            {
+                                "items": (
+                                    f"Modifier {modifier.id} does not belong to "
+                                    f"menu item {menu_item.id}."
+                                )
+                            }
+                        )
+
+        if reward_points_needed > 0:
+            profile, _ = CustomerProfile.objects.get_or_create(
+                user=self.context["request"].user,
+                defaults={
+                    "full_name": self.context["request"].user.email.split("@")[0]
+                },
+            )
+            if profile.loyalty_points < reward_points_needed:
+                raise serializers.ValidationError(
+                    {
+                        "items": (
+                            f"Not enough points. Need {reward_points_needed}, "
+                            f"you have {profile.loyalty_points}."
+                        )
+                    }
+                )
+            attrs["_reward_points_needed"] = reward_points_needed
 
         attrs["_restaurant"] = restaurant
         user = self.context["request"].user
@@ -371,6 +431,9 @@ class OrderCreateSerializer(serializers.Serializer):
 
     @transaction.atomic
     def create(self, validated_data):
+        from django.db.models import F
+
+        from apps.accounts.models import CustomerProfile, LoyaltyRedemption
         from apps.restaurant.models import Voucher
         from apps.restaurant.vouchers import validate_voucher_for_subtotal
 
@@ -378,6 +441,7 @@ class OrderCreateSerializer(serializers.Serializer):
         items_data = validated_data.pop("items")
         tip_amount = validated_data.get("tip_amount") or 0
         restaurant = validated_data.pop("_restaurant")
+        reward_points_needed = int(validated_data.pop("_reward_points_needed", 0) or 0)
         raw_voucher = (validated_data.get("voucher_code") or "").strip()
 
         order = Order.objects.create(
@@ -395,34 +459,51 @@ class OrderCreateSerializer(serializers.Serializer):
         else:
             order.tip_amount = 0
 
+        redeemed_rewards = []
+
         for item_data in items_data:
             menu_item = MenuItem.objects.get(id=item_data["menu_item_id"])
+            reward = item_data.get("_loyalty_reward")
+            is_reward = reward is not None
+            notes = (item_data.get("notes") or "").strip()
+            if is_reward:
+                reward_note = f"Loyalty reward: {reward.title}"
+                notes = f"{notes} · {reward_note}".strip(" ·") if notes else reward_note
+
             order_item = OrderItem.objects.create(
                 order=order,
                 menu_item=menu_item,
                 item_name=menu_item.name,
-                unit_price=menu_item.price,
+                # Reward lines are free — points cover the meal at place-order time.
+                unit_price=0 if is_reward else menu_item.price,
                 quantity=item_data["quantity"],
-                notes=item_data.get("notes", ""),
+                notes=notes,
                 total_price=0,
             )
 
             modifier_adjustment = 0
-            for mod_data in item_data.get("modifiers", []):
-                modifier = ItemModifier.objects.get(id=mod_data["modifier_id"])
-                OrderItemModifier.objects.create(
-                    order_item=order_item,
-                    item_modifier=modifier,
-                    modifier_name=modifier.name,
-                    group_name=modifier.group_name,
-                    price_adjustment=modifier.price_adjustment,
-                )
-                modifier_adjustment += modifier.price_adjustment
+            if not is_reward:
+                for mod_data in item_data.get("modifiers", []):
+                    modifier = ItemModifier.objects.get(id=mod_data["modifier_id"])
+                    OrderItemModifier.objects.create(
+                        order_item=order_item,
+                        item_modifier=modifier,
+                        modifier_name=modifier.name,
+                        group_name=modifier.group_name,
+                        price_adjustment=modifier.price_adjustment,
+                    )
+                    modifier_adjustment += modifier.price_adjustment
 
-            order_item.total_price = (
-                menu_item.price + modifier_adjustment
-            ) * item_data["quantity"]
+            if is_reward:
+                order_item.total_price = 0
+            else:
+                order_item.total_price = (
+                    menu_item.price + modifier_adjustment
+                ) * item_data["quantity"]
             order_item.save(update_fields=["total_price"])
+
+            if is_reward:
+                redeemed_rewards.append(reward)
 
         # Apply voucher against item subtotal (before tax / fees)
         if raw_voucher:
@@ -437,11 +518,38 @@ class OrderCreateSerializer(serializers.Serializer):
             order.discount_amount = discount
             order.voucher_code = voucher.code
             order.save(update_fields=["discount_amount", "voucher_code"])
-            from django.db.models import F
 
             Voucher.objects.filter(pk=voucher.pk).update(
                 uses_count=F("uses_count") + 1
             )
+
+        # Deduct loyalty points only now that the order exists.
+        if redeemed_rewards:
+            profile, _ = CustomerProfile.objects.get_or_create(
+                user=user,
+                defaults={"full_name": user.email.split("@")[0]},
+            )
+            profile = CustomerProfile.objects.select_for_update().get(pk=profile.pk)
+            points_to_spend = sum(r.points_cost for r in redeemed_rewards)
+            if profile.loyalty_points < points_to_spend:
+                raise serializers.ValidationError(
+                    {
+                        "items": (
+                            f"Not enough points. Need {points_to_spend}, "
+                            f"you have {profile.loyalty_points}."
+                        )
+                    }
+                )
+            profile.loyalty_points = F("loyalty_points") - points_to_spend
+            profile.save(update_fields=["loyalty_points"])
+            for reward in redeemed_rewards:
+                LoyaltyRedemption.objects.create(
+                    user=user,
+                    reward=reward,
+                    restaurant=restaurant,
+                    points_spent=reward.points_cost,
+                    order=order,
+                )
 
         order.calculate_totals()
         return order
