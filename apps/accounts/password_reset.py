@@ -313,6 +313,10 @@ class PasswordResetRequestSerializer(serializers.Serializer):
     email = serializers.EmailField()
 
 
+class PasswordResetCancelSerializer(serializers.Serializer):
+    email = serializers.EmailField()
+
+
 def _normalize_otp(value: str) -> str:
     digits = "".join(ch for ch in value if ch.isdigit())
     if len(digits) != 6:
@@ -481,6 +485,28 @@ class PasswordResetCopyPageView(APIView):
         return HttpResponse(body, content_type="text/html; charset=utf-8")
 
 
+class PasswordResetCancelView(APIView):
+    """
+    Invalidate an outstanding OTP when the customer leaves the reset flow
+    (back to sign-in, closes the app, etc.).
+    """
+
+    authentication_classes = []
+    permission_classes = []
+    throttle_classes = [AuthRateThrottle]
+
+    def post(self, request):
+        ser = PasswordResetCancelSerializer(data=request.data)
+        ser.is_valid(raise_exception=True)
+        email = ser.validated_data["email"].strip().lower()
+        cache.delete(_cache_key(email))
+        # Keep resend cooldown so spammy leave/return loops stay limited.
+        return Response(
+            {"detail": "Password reset code cancelled."},
+            status=status.HTTP_200_OK,
+        )
+
+
 class PasswordResetRequestView(APIView):
     """Send a one-time password to the account email (if it exists)."""
 
@@ -503,7 +529,8 @@ class PasswordResetRequestView(APIView):
             "detail": (
                 "If that email is registered, a 6-digit code is on its way. "
                 "Check your inbox and spam folder."
-            )
+            ),
+            "expires_in": OTP_TTL_SECONDS,
         }
 
         if cache.get(_cooldown_key(email)):

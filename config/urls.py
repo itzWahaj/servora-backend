@@ -14,6 +14,7 @@ from apps.accounts.auth_views import (
 from apps.accounts.device_views import DeviceRegisterView
 from apps.accounts.google_auth import GoogleAuthView
 from apps.accounts.password_reset import (
+    PasswordResetCancelView,
     PasswordResetConfirmView,
     PasswordResetCopyPageView,
     PasswordResetRequestView,
@@ -33,6 +34,11 @@ urlpatterns = [
         "api/auth/password-reset/request/",
         PasswordResetRequestView.as_view(),
         name="password-reset-request",
+    ),
+    path(
+        "api/auth/password-reset/cancel/",
+        PasswordResetCancelView.as_view(),
+        name="password-reset-cancel",
     ),
     path(
         "api/auth/password-reset/verify/",
