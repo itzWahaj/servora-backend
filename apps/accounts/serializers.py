@@ -147,6 +147,20 @@ class UserSerializer(serializers.ModelSerializer):
         )
         read_only_fields = ("id", "email", "role", "created_at")
 
+    def validate_phone(self, value):
+        phone = (value or "").strip()
+        if not phone:
+            return None
+        qs = User.objects.filter(phone=phone)
+        if self.instance is not None:
+            qs = qs.exclude(pk=self.instance.pk)
+        existing = qs.first()
+        if existing:
+            raise serializers.ValidationError(
+                f"This phone number is already registered with {existing.email}."
+            )
+        return phone
+
 
 class AddressSerializer(serializers.ModelSerializer):
     class Meta:

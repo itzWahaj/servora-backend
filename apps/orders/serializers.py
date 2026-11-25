@@ -427,6 +427,14 @@ class OrderCreateSerializer(serializers.Serializer):
         attrs["_restaurant"] = restaurant
         user = self.context["request"].user
         ensure_customer_membership(user, restaurant)
+        if not (getattr(user, "phone", None) or "").strip():
+            raise serializers.ValidationError(
+                {
+                    "phone": (
+                        "Add a phone number to your account before placing an order."
+                    )
+                }
+            )
         return attrs
 
     @transaction.atomic
