@@ -38,7 +38,7 @@ logger = logging.getLogger(__name__)
 
 OTP_TTL_SECONDS = 10 * 60
 OTP_MAX_ATTEMPTS = 5
-OTP_RESEND_COOLDOWN = 45
+OTP_RESEND_COOLDOWN = 60
 
 
 def _cache_key(email: str) -> str:
@@ -531,6 +531,7 @@ class PasswordResetRequestView(APIView):
                 "Check your inbox and spam folder."
             ),
             "expires_in": OTP_TTL_SECONDS,
+            "resend_in": OTP_RESEND_COOLDOWN,
         }
 
         if cache.get(_cooldown_key(email)):
