@@ -15,6 +15,7 @@ from apps.accounts.device_views import DeviceRegisterView
 from apps.accounts.google_auth import GoogleAuthView
 from apps.accounts.password_reset import (
     PasswordResetConfirmView,
+    PasswordResetCopyPageView,
     PasswordResetRequestView,
 )
 from apps.restaurant.voucher_views import PublicVoucherListView, VoucherValidateView
@@ -36,6 +37,11 @@ urlpatterns = [
         "api/auth/password-reset/confirm/",
         PasswordResetConfirmView.as_view(),
         name="password-reset-confirm",
+    ),
+    path(
+        "api/auth/password-reset/copy/",
+        PasswordResetCopyPageView.as_view(),
+        name="password-reset-copy",
     ),
     path("api/auth/", include("djoser.urls")),
     path("api/auth/", include("djoser.urls.jwt")),
