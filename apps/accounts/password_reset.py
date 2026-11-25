@@ -313,16 +313,65 @@ class PasswordResetRequestSerializer(serializers.Serializer):
     email = serializers.EmailField()
 
 
+def _normalize_otp(value: str) -> str:
+    digits = "".join(ch for ch in value if ch.isdigit())
+    if len(digits) != 6:
+        raise serializers.ValidationError("Enter the 6-digit code from your email.")
+    return digits
+
+
+class PasswordResetVerifySerializer(serializers.Serializer):
+    email = serializers.EmailField()
+    otp = serializers.CharField(min_length=4, max_length=8)
+
+    def validate_otp(self, value: str) -> str:
+        return _normalize_otp(value)
+
+
 class PasswordResetConfirmSerializer(serializers.Serializer):
     email = serializers.EmailField()
     otp = serializers.CharField(min_length=4, max_length=8)
     new_password = serializers.CharField(min_length=8, max_length=128)
 
     def validate_otp(self, value: str) -> str:
-        digits = "".join(ch for ch in value if ch.isdigit())
-        if len(digits) != 6:
-            raise serializers.ValidationError("Enter the 6-digit code from your email.")
-        return digits
+        return _normalize_otp(value)
+
+
+def _consume_otp_check(email: str, otp: str) -> tuple[dict | None, Response | None]:
+    """
+    Validate OTP against cache. On success returns (payload, None).
+    On failure returns (None, error Response). Does not delete the OTP.
+    """
+    payload = cache.get(_cache_key(email))
+    if not payload or not isinstance(payload, dict):
+        return None, Response(
+            {"otp": "Code expired or not found. Request a new one."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    attempts = int(payload.get("attempts") or 0)
+    if attempts >= OTP_MAX_ATTEMPTS:
+        cache.delete(_cache_key(email))
+        return None, Response(
+            {"otp": "Too many incorrect attempts. Request a new code."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    if _hash_otp(otp) != payload.get("hash"):
+        payload["attempts"] = attempts + 1
+        cache.set(_cache_key(email), payload, OTP_TTL_SECONDS)
+        remaining = OTP_MAX_ATTEMPTS - payload["attempts"]
+        return None, Response(
+            {
+                "otp": (
+                    f"Incorrect code. {remaining} attempt"
+                    f"{'s' if remaining != 1 else ''} left."
+                )
+            },
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    return payload, None
 
 
 class PasswordResetCopyPageView(APIView):
@@ -510,6 +559,32 @@ class PasswordResetRequestView(APIView):
         return Response(ok_body, status=status.HTTP_200_OK)
 
 
+class PasswordResetVerifyView(APIView):
+    """Validate the email OTP before showing the new-password form."""
+
+    authentication_classes = []
+    permission_classes = []
+    throttle_classes = [AuthRateThrottle]
+
+    def post(self, request):
+        ser = PasswordResetVerifySerializer(data=request.data)
+        ser.is_valid(raise_exception=True)
+        email = ser.validated_data["email"].strip().lower()
+        otp = ser.validated_data["otp"]
+
+        payload, err = _consume_otp_check(email, otp)
+        if err is not None:
+            return err
+
+        assert payload is not None
+        payload["verified"] = True
+        cache.set(_cache_key(email), payload, OTP_TTL_SECONDS)
+        return Response(
+            {"detail": "Code verified. You can set a new password."},
+            status=status.HTTP_200_OK,
+        )
+
+
 class PasswordResetConfirmView(APIView):
     """Verify OTP and set a new password."""
 
@@ -524,38 +599,9 @@ class PasswordResetConfirmView(APIView):
         otp = ser.validated_data["otp"]
         new_password = ser.validated_data["new_password"]
 
-        payload = cache.get(_cache_key(email))
-        if not payload or not isinstance(payload, dict):
-            return Response(
-                {
-                    "otp": "Code expired or not found. Request a new one.",
-                },
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-
-        attempts = int(payload.get("attempts") or 0)
-        if attempts >= OTP_MAX_ATTEMPTS:
-            cache.delete(_cache_key(email))
-            return Response(
-                {
-                    "otp": "Too many incorrect attempts. Request a new code.",
-                },
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-
-        if _hash_otp(otp) != payload.get("hash"):
-            payload["attempts"] = attempts + 1
-            cache.set(_cache_key(email), payload, OTP_TTL_SECONDS)
-            remaining = OTP_MAX_ATTEMPTS - payload["attempts"]
-            return Response(
-                {
-                    "otp": (
-                        f"Incorrect code. {remaining} attempt"
-                        f"{'s' if remaining != 1 else ''} left."
-                    )
-                },
-                status=status.HTTP_400_BAD_REQUEST,
-            )
+        payload, err = _consume_otp_check(email, otp)
+        if err is not None:
+            return err
 
         user = User.objects.filter(email__iexact=email).first()
         if not user or not user.is_active:

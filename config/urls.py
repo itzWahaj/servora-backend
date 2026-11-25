@@ -17,6 +17,7 @@ from apps.accounts.password_reset import (
     PasswordResetConfirmView,
     PasswordResetCopyPageView,
     PasswordResetRequestView,
+    PasswordResetVerifyView,
 )
 from apps.restaurant.voucher_views import PublicVoucherListView, VoucherValidateView
 
@@ -32,6 +33,11 @@ urlpatterns = [
         "api/auth/password-reset/request/",
         PasswordResetRequestView.as_view(),
         name="password-reset-request",
+    ),
+    path(
+        "api/auth/password-reset/verify/",
+        PasswordResetVerifyView.as_view(),
+        name="password-reset-verify",
     ),
     path(
         "api/auth/password-reset/confirm/",
