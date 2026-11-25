@@ -13,7 +13,7 @@ from apps.accounts.auth_views import (
 )
 from apps.accounts.device_views import DeviceRegisterView
 from apps.accounts.google_auth import GoogleAuthView
-from apps.restaurant.voucher_views import VoucherValidateView
+from apps.restaurant.voucher_views import PublicVoucherListView, VoucherValidateView
 
 
 urlpatterns = [
@@ -31,6 +31,11 @@ urlpatterns = [
     path("api/platform/", include("apps.restaurant.platform_urls")),
     path("api/restaurant/", include("apps.restaurant.urls")),
     path("api/menu/", include("apps.menu.urls")),
+    path(
+        "api/vouchers/",
+        PublicVoucherListView.as_view(),
+        name="voucher-list-public",
+    ),
     path(
         "api/vouchers/validate/",
         VoucherValidateView.as_view(),

@@ -32,6 +32,25 @@ def get_active_voucher(restaurant_id: int, code: str) -> Voucher | None:
     )
 
 
+def live_vouchers_queryset(restaurant_id: int):
+    """
+    Active, in-window, not exhausted vouchers for guest promo display.
+    """
+    from django.db.models import F, Q
+
+    now = timezone.now()
+    return (
+        Voucher.objects.filter(
+            restaurant_id=restaurant_id,
+            is_active=True,
+        )
+        .filter(Q(valid_from__isnull=True) | Q(valid_from__lte=now))
+        .filter(Q(valid_until__isnull=True) | Q(valid_until__gte=now))
+        .filter(Q(max_uses__isnull=True) | Q(uses_count__lt=F("max_uses")))
+        .order_by("-created_at")
+    )
+
+
 def compute_discount(voucher: Voucher, subtotal) -> Decimal:
     sub = _money(subtotal)
     if voucher.discount_type == Voucher.DiscountType.PERCENT:

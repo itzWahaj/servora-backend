@@ -38,6 +38,27 @@ class VoucherSerializer(serializers.ModelSerializer):
         )
 
 
+class PublicVoucherSerializer(serializers.ModelSerializer):
+    """Guest-facing live promo payload (no usage internals)."""
+
+    restaurant_id = serializers.IntegerField(read_only=True)
+
+    class Meta:
+        model = Voucher
+        fields = (
+            "id",
+            "restaurant_id",
+            "code",
+            "description",
+            "discount_type",
+            "discount_value",
+            "max_discount",
+            "min_subtotal",
+            "valid_until",
+        )
+        read_only_fields = fields
+
+
 class VoucherWriteSerializer(serializers.Serializer):
     """Create/update payload — restaurant is taken from tenant context, never the body."""
 

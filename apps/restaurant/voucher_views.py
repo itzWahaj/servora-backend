@@ -6,7 +6,47 @@ from rest_framework.views import APIView
 from apps.accounts.tenancy import HEADER_RESTAURANT_ID
 from apps.restaurant.models import Restaurant
 
-from .vouchers import validate_voucher_for_subtotal
+from .voucher_serializers import PublicVoucherSerializer
+from .vouchers import live_vouchers_queryset, validate_voucher_for_subtotal
+
+
+def _resolve_restaurant_id(request) -> int | None:
+    header_raw = request.META.get(HEADER_RESTAURANT_ID) or request.headers.get(
+        "X-Restaurant-Id"
+    )
+    query_raw = request.query_params.get("restaurant_id")
+    for raw in (header_raw, query_raw):
+        if raw in (None, "", 0, "0"):
+            continue
+        try:
+            return int(raw)
+        except (TypeError, ValueError):
+            return None
+    return None
+
+
+class PublicVoucherListView(APIView):
+    """
+    GET /api/vouchers/
+    Live (active + in-date) promo codes for the tenant — used by guest app banners.
+    """
+
+    permission_classes = [permissions.AllowAny]
+
+    def get(self, request):
+        restaurant_id = _resolve_restaurant_id(request)
+        if restaurant_id is None:
+            return Response(
+                {"detail": "restaurant_id is required."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if not Restaurant.objects.filter(pk=restaurant_id, is_active=True).exists():
+            return Response(
+                {"detail": "Restaurant not found."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+        qs = live_vouchers_queryset(restaurant_id)
+        return Response(PublicVoucherSerializer(qs, many=True).data)
 
 
 class VoucherValidateView(APIView):

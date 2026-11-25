@@ -26,7 +26,7 @@ class RestaurantViewSet(viewsets.ModelViewSet):
 
     lookup_field = "slug"
     # Do not steal nested router paths (memberships / tables / vouchers).
-    lookup_value_regex = r"(?!memberships\b|tables\b|vouchers\b)[^/]+"
+    lookup_value_regex = r"(?!memberships\b|tables\b|vouchers\b|rewards\b)[^/]+"
 
     def get_permissions(self):
         if settings.DEBUG and self.action in (
