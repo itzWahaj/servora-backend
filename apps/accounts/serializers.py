@@ -138,14 +138,21 @@ class UserSerializer(serializers.ModelSerializer):
 
     customer_profile = CustomerProfileSerializer(read_only=True)
     staff_profile = StaffProfileSerializer(read_only=True)
+    has_usable_password = serializers.SerializerMethodField()
 
     class Meta:
         model = User
         fields = (
             "id", "email", "phone", "role", "is_active",
             "created_at", "customer_profile", "staff_profile",
+            "has_usable_password",
         )
-        read_only_fields = ("id", "email", "role", "created_at")
+        read_only_fields = (
+            "id", "email", "role", "created_at", "has_usable_password",
+        )
+
+    def get_has_usable_password(self, obj) -> bool:
+        return bool(obj.has_usable_password())
 
     def validate_phone(self, value):
         phone = (value or "").strip()

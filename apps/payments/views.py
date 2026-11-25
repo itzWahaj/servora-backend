@@ -86,6 +86,18 @@ class PaymentViewSet(viewsets.GenericViewSet):
             )
 
         if hasattr(order, "payment"):
+            # Recovery path: return existing pending payment (and wallet redirect).
+            existing = order.payment
+            response_data = PaymentSerializer(
+                existing, context={"request": request}
+            ).data
+            redirect = None
+            if isinstance(existing.gateway_response, dict):
+                redirect = existing.gateway_response.get("redirect_url")
+            if redirect:
+                response_data["redirect_url"] = redirect
+            if existing.status == Payment.Status.PENDING:
+                return Response(response_data, status=status.HTTP_200_OK)
             return Response(
                 {"error": "Payment already exists for this order."},
                 status=status.HTTP_400_BAD_REQUEST,
