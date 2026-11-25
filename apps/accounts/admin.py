@@ -9,6 +9,8 @@ from .models import (
     FavoriteItem,
     RestaurantMembership,
     DevicePushToken,
+    LoyaltyReward,
+    LoyaltyRedemption,
 )
 
 
@@ -76,3 +78,34 @@ class DevicePushTokenAdmin(admin.ModelAdmin):
     list_filter = ("platform", "provider", "is_active")
     search_fields = ("user__email", "token")
     raw_id_fields = ("user",)
+
+
+@admin.register(LoyaltyReward)
+class LoyaltyRewardAdmin(admin.ModelAdmin):
+    list_display = (
+        "title",
+        "restaurant",
+        "points_cost",
+        "menu_item",
+        "is_active",
+        "sort_order",
+    )
+    list_filter = ("is_active", "restaurant")
+    search_fields = ("title", "description")
+    raw_id_fields = ("restaurant", "menu_item")
+
+
+@admin.register(LoyaltyRedemption)
+class LoyaltyRedemptionAdmin(admin.ModelAdmin):
+    list_display = (
+        "user",
+        "reward",
+        "restaurant",
+        "points_spent",
+        "order",
+        "created_at",
+    )
+    list_filter = ("restaurant",)
+    search_fields = ("user__email", "reward__title")
+    raw_id_fields = ("user", "reward", "restaurant", "order")
+    readonly_fields = ("created_at",)

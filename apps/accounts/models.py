@@ -120,7 +120,80 @@ class FavoriteItem(models.Model):
         return f"{self.user.email} ♥ {self.menu_item_id}"
 
 
+class LoyaltyReward(models.Model):
+    """
+    Per-restaurant reward meal / perk redeemable with loyalty points.
+    """
+
+    restaurant = models.ForeignKey(
+        "restaurant.Restaurant",
+        on_delete=models.CASCADE,
+        related_name="loyalty_rewards",
+    )
+    menu_item = models.ForeignKey(
+        "menu.MenuItem",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="loyalty_rewards",
+        help_text="Optional linked menu item fulfilled as a free pickup order",
+    )
+    title = models.CharField(max_length=160)
+    description = models.TextField(blank=True, default="")
+    points_cost = models.PositiveIntegerField()
+    image_url = models.URLField(blank=True, default="")
+    is_active = models.BooleanField(default=True)
+    sort_order = models.PositiveIntegerField(default=0)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["sort_order", "points_cost", "title"]
+        indexes = [
+            models.Index(fields=["restaurant", "is_active"]),
+        ]
+
+    def __str__(self):
+        return f"{self.title} ({self.points_cost} pts) @ {self.restaurant_id}"
+
+
+class LoyaltyRedemption(models.Model):
+    """Record of a customer redeeming a loyalty reward."""
+
+    user = models.ForeignKey(
+        User,
+        on_delete=models.CASCADE,
+        related_name="loyalty_redemptions",
+    )
+    reward = models.ForeignKey(
+        LoyaltyReward,
+        on_delete=models.PROTECT,
+        related_name="redemptions",
+    )
+    restaurant = models.ForeignKey(
+        "restaurant.Restaurant",
+        on_delete=models.CASCADE,
+        related_name="loyalty_redemptions",
+    )
+    points_spent = models.PositiveIntegerField()
+    order = models.ForeignKey(
+        "orders.Order",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="loyalty_redemptions",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+    def __str__(self):
+        return f"{self.user_id} → {self.reward_id} ({self.points_spent} pts)"
+
+
 class StaffProfile(models.Model):
+
     """Extended profile for staff/admin users."""
 
     class StaffRole(models.TextChoices):
