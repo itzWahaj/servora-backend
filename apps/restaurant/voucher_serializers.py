@@ -24,6 +24,8 @@ class VoucherSerializer(serializers.ModelSerializer):
             "max_uses",
             "uses_count",
             "is_active",
+            "allow_guests",
+            "allow_customers",
             "valid_from",
             "valid_until",
             "created_at",
@@ -54,6 +56,8 @@ class PublicVoucherSerializer(serializers.ModelSerializer):
             "discount_value",
             "max_discount",
             "min_subtotal",
+            "allow_guests",
+            "allow_customers",
             "valid_until",
         )
         read_only_fields = fields
@@ -89,6 +93,8 @@ class VoucherWriteSerializer(serializers.Serializer):
         required=False, allow_null=True, min_value=1
     )
     is_active = serializers.BooleanField(required=False)
+    allow_guests = serializers.BooleanField(required=False)
+    allow_customers = serializers.BooleanField(required=False)
     valid_from = serializers.DateTimeField(required=False, allow_null=True)
     valid_until = serializers.DateTimeField(required=False, allow_null=True)
 
@@ -138,5 +144,25 @@ class VoucherWriteSerializer(serializers.Serializer):
             if valid_from and valid_until and valid_from > valid_until:
                 raise serializers.ValidationError(
                     {"valid_until": "Must be after valid_from."}
+                )
+
+        if creating or "allow_guests" in attrs or "allow_customers" in attrs:
+            allow_guests = attrs.get(
+                "allow_guests",
+                True if creating else getattr(self.instance, "allow_guests", True),
+            )
+            allow_customers = attrs.get(
+                "allow_customers",
+                True
+                if creating
+                else getattr(self.instance, "allow_customers", True),
+            )
+            if not allow_guests and not allow_customers:
+                raise serializers.ValidationError(
+                    {
+                        "allow_customers": (
+                            "Enable Guests, Customers, or both."
+                        )
+                    }
                 )
         return attrs

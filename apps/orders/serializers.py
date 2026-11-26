@@ -522,6 +522,7 @@ class OrderCreateSerializer(serializers.Serializer):
                 restaurant_id=restaurant.id,
                 code=raw_voucher,
                 subtotal=provisional_subtotal,
+                user=user,
             )
             order.discount_amount = discount
             order.voucher_code = voucher.code

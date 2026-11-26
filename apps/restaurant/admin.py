@@ -28,9 +28,17 @@ class VoucherAdmin(admin.ModelAdmin):
         "uses_count",
         "max_uses",
         "is_active",
+        "allow_guests",
+        "allow_customers",
         "valid_until",
     )
-    list_filter = ("is_active", "discount_type", "restaurant")
+    list_filter = (
+        "is_active",
+        "allow_guests",
+        "allow_customers",
+        "discount_type",
+        "restaurant",
+    )
     search_fields = ("code", "description", "restaurant__name")
     raw_id_fields = ("restaurant",)
     # Prefer restaurant ops API (/api/restaurant/vouchers/) for day-to-day use;

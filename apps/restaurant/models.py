@@ -137,6 +137,14 @@ class Voucher(models.Model):
     )
     uses_count = models.PositiveIntegerField(default=0)
     is_active = models.BooleanField(default=True)
+    allow_guests = models.BooleanField(
+        default=True,
+        help_text="Guest / walk-up checkout can redeem",
+    )
+    allow_customers = models.BooleanField(
+        default=True,
+        help_text="Signed-in customers with a real account can redeem",
+    )
     valid_from = models.DateTimeField(null=True, blank=True)
     valid_until = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)

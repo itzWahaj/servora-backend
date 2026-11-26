@@ -66,6 +66,8 @@ class RestaurantVoucherViewSet(viewsets.ViewSet):
             min_subtotal=data.get("min_subtotal", 0),
             max_uses=data.get("max_uses"),
             is_active=data.get("is_active", True),
+            allow_guests=data.get("allow_guests", True),
+            allow_customers=data.get("allow_customers", True),
             valid_from=data.get("valid_from"),
             valid_until=data.get("valid_until"),
         )
@@ -113,6 +115,8 @@ class RestaurantVoucherViewSet(viewsets.ViewSet):
             "min_subtotal",
             "max_uses",
             "is_active",
+            "allow_guests",
+            "allow_customers",
             "valid_from",
             "valid_until",
         ):

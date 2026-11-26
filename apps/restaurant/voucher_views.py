@@ -7,7 +7,11 @@ from apps.accounts.tenancy import HEADER_RESTAURANT_ID
 from apps.restaurant.models import Restaurant
 
 from .voucher_serializers import PublicVoucherSerializer
-from .vouchers import live_vouchers_queryset, validate_voucher_for_subtotal
+from .vouchers import (
+    is_guest_account,
+    live_vouchers_queryset,
+    validate_voucher_for_subtotal,
+)
 
 
 def _resolve_restaurant_id(request) -> int | None:
@@ -45,7 +49,15 @@ class PublicVoucherListView(APIView):
                 {"detail": "Restaurant not found."},
                 status=status.HTTP_404_NOT_FOUND,
             )
-        qs = live_vouchers_queryset(restaurant_id)
+        audience = (request.query_params.get("audience") or "").strip().lower()
+        if audience == "customer":
+            for_guest = False
+        elif audience == "guest":
+            for_guest = True
+        else:
+            for_guest = is_guest_account(request.user)
+
+        qs = live_vouchers_queryset(restaurant_id, for_guest=for_guest)
         return Response(PublicVoucherSerializer(qs, many=True).data)
 
 
@@ -119,6 +131,7 @@ class VoucherValidateView(APIView):
                 restaurant_id=restaurant_id,
                 code=code,
                 subtotal=subtotal,
+                user=request.user,
             )
         except ValidationError as exc:
             detail = exc.detail

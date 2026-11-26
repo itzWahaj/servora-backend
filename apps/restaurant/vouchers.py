@@ -18,6 +18,21 @@ def _money(value) -> Decimal:
     return Decimal(str(value or 0)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
+def is_guest_account(user) -> bool:
+    """
+    Guest checkout uses synthetic emails; real customers have normal accounts.
+    Anonymous browsers count as guests for promo display.
+    """
+    if user is None or not getattr(user, "is_authenticated", False):
+        return True
+    email = (getattr(user, "email", None) or "").strip().lower()
+    return (
+        email.endswith("@guest.local")
+        or email.endswith("@guest.foodieslounge.local")
+        or email.startswith("guest_")
+    )
+
+
 def get_active_voucher(restaurant_id: int, code: str) -> Voucher | None:
     cleaned = (code or "").strip().upper()
     if not cleaned:
@@ -32,14 +47,15 @@ def get_active_voucher(restaurant_id: int, code: str) -> Voucher | None:
     )
 
 
-def live_vouchers_queryset(restaurant_id: int):
+def live_vouchers_queryset(restaurant_id: int, *, for_guest: bool | None = None):
     """
-    Active, in-window, not exhausted vouchers for guest promo display.
+    Active, in-window, not exhausted vouchers for promo display.
+    When for_guest is set, limit to vouchers enabled for that audience.
     """
     from django.db.models import F, Q
 
     now = timezone.now()
-    return (
+    qs = (
         Voucher.objects.filter(
             restaurant_id=restaurant_id,
             is_active=True,
@@ -47,8 +63,12 @@ def live_vouchers_queryset(restaurant_id: int):
         .filter(Q(valid_from__isnull=True) | Q(valid_from__lte=now))
         .filter(Q(valid_until__isnull=True) | Q(valid_until__gte=now))
         .filter(Q(max_uses__isnull=True) | Q(uses_count__lt=F("max_uses")))
-        .order_by("-created_at")
     )
+    if for_guest is True:
+        qs = qs.filter(allow_guests=True)
+    elif for_guest is False:
+        qs = qs.filter(allow_customers=True)
+    return qs.order_by("-created_at")
 
 
 def compute_discount(voucher: Voucher, subtotal) -> Decimal:
@@ -67,6 +87,7 @@ def validate_voucher_for_subtotal(
     restaurant_id: int,
     code: str,
     subtotal,
+    user=None,
 ) -> tuple[Voucher, Decimal]:
     """
     Returns (voucher, discount_amount) or raises ValidationError.
@@ -82,6 +103,16 @@ def validate_voucher_for_subtotal(
         raise ValidationError({"code": "This voucher has expired."})
     if voucher.max_uses is not None and voucher.uses_count >= voucher.max_uses:
         raise ValidationError({"code": "This voucher has reached its usage limit."})
+
+    guest = is_guest_account(user)
+    if guest and not voucher.allow_guests:
+        raise ValidationError(
+            {"code": "This voucher is only for signed-in customers."}
+        )
+    if not guest and not voucher.allow_customers:
+        raise ValidationError(
+            {"code": "This voucher is only for guest checkout."}
+        )
 
     sub = _money(subtotal)
     if sub < _money(voucher.min_subtotal):
