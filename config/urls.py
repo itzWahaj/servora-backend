@@ -20,6 +20,11 @@ from apps.accounts.password_reset import (
     PasswordResetRequestView,
     PasswordResetVerifyView,
 )
+from apps.accounts.phone_change import (
+    PhoneChangeCancelView,
+    PhoneChangeConfirmView,
+    PhoneChangeRequestView,
+)
 from apps.restaurant.voucher_views import PublicVoucherListView, VoucherValidateView
 
 
@@ -54,6 +59,21 @@ urlpatterns = [
         "api/auth/password-reset/copy/",
         PasswordResetCopyPageView.as_view(),
         name="password-reset-copy",
+    ),
+    path(
+        "api/auth/phone-change/request/",
+        PhoneChangeRequestView.as_view(),
+        name="phone-change-request",
+    ),
+    path(
+        "api/auth/phone-change/cancel/",
+        PhoneChangeCancelView.as_view(),
+        name="phone-change-cancel",
+    ),
+    path(
+        "api/auth/phone-change/confirm/",
+        PhoneChangeConfirmView.as_view(),
+        name="phone-change-confirm",
     ),
     path("api/auth/", include("djoser.urls")),
     path("api/auth/", include("djoser.urls.jwt")),
