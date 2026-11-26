@@ -36,6 +36,20 @@ def _staff_role_for(role: str) -> str:
     return StaffProfile.StaffRole.ADMIN
 
 
+def _safe_staff_profile(user):
+    try:
+        return user.staff_profile
+    except StaffProfile.DoesNotExist:
+        return None
+
+
+def _safe_customer_profile(user):
+    try:
+        return user.customer_profile
+    except Exception:
+        return None
+
+
 def _user_payload(user) -> dict:
     memberships = [
         {
@@ -48,8 +62,12 @@ def _user_payload(user) -> dict:
         }
         for m in user.memberships.all()
     ]
-    staff = getattr(user, "staff_profile", None)
-    customer = getattr(user, "customer_profile", None)
+    staff = _safe_staff_profile(user)
+    customer = _safe_customer_profile(user)
+    stored_name = (
+        ((staff.full_name if staff else "") or "").strip()
+        or ((customer.full_name if customer else "") or "").strip()
+    )
     return {
         "id": user.id,
         "email": user.email,
@@ -57,11 +75,7 @@ def _user_payload(user) -> dict:
         "role": user.role,
         "is_active": user.is_active,
         "is_platform_admin": user.role == User.Role.PLATFORM_ADMIN,
-        "full_name": (
-            (staff.full_name if staff else "")
-            or (customer.full_name if customer else "")
-            or user.email.split("@")[0]
-        ),
+        "full_name": stored_name or user.email.split("@")[0],
         "staff_role": staff.staff_role if staff else None,
         "memberships": memberships,
         "created_at": user.created_at.isoformat()
@@ -210,14 +224,14 @@ class PlatformUserListView(APIView):
                 user.set_password(data["password"])
                 user.save(update_fields=["password"])
             if data.get("full_name") or role:
+                existing_staff = _safe_staff_profile(user)
                 StaffProfile.objects.update_or_create(
                     user=user,
                     defaults={
-                        "full_name": data.get("full_name")
-                        or getattr(
-                            getattr(user, "staff_profile", None),
-                            "full_name",
-                            email.split("@")[0],
+                        "full_name": (data.get("full_name") or "").strip()
+                        or (
+                            (existing_staff.full_name if existing_staff else "")
+                            or email.split("@")[0]
                         ),
                         "staff_role": _staff_role_for(role),
                     },
@@ -298,17 +312,20 @@ class PlatformUserDetailView(APIView):
                 metadata={"user_email": user.email},
             )
         if "full_name" in data and data["full_name"] is not None:
+            existing_staff = _safe_staff_profile(user)
             StaffProfile.objects.update_or_create(
                 user=user,
                 defaults={
-                    "full_name": data["full_name"] or user.email.split("@")[0],
-                    "staff_role": getattr(
-                        getattr(user, "staff_profile", None),
-                        "staff_role",
-                        StaffProfile.StaffRole.ADMIN,
+                    "full_name": (data["full_name"] or "").strip()
+                    or user.email.split("@")[0],
+                    "staff_role": (
+                        existing_staff.staff_role
+                        if existing_staff
+                        else StaffProfile.StaffRole.ADMIN
                     ),
                 },
             )
+            user.__dict__.pop("staff_profile", None)
         user.refresh_from_db()
         return Response(_user_payload(user))
 
@@ -328,13 +345,13 @@ class PlatformMembershipDetailView(APIView):
         data = ser.validated_data
         if "role" in data:
             membership.role = data["role"]
+            existing_staff = _safe_staff_profile(membership.user)
             StaffProfile.objects.update_or_create(
                 user=membership.user,
                 defaults={
-                    "full_name": getattr(
-                        getattr(membership.user, "staff_profile", None),
-                        "full_name",
-                        membership.user.email.split("@")[0],
+                    "full_name": (
+                        (existing_staff.full_name if existing_staff else "")
+                        or membership.user.email.split("@")[0]
                     ),
                     "staff_role": _staff_role_for(data["role"]),
                 },

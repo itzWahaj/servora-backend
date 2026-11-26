@@ -54,7 +54,7 @@ class PlatformOwnerSerializer(serializers.Serializer):
     owner_password = serializers.CharField(
         min_length=8, write_only=True, required=False, allow_blank=True
     )
-    owner_full_name = serializers.CharField(max_length=150, required=False, default="")
+    owner_full_name = serializers.CharField(max_length=150, min_length=2)
     replace_existing = serializers.BooleanField(default=False)
 
 
@@ -99,7 +99,7 @@ def _enrich_restaurant(restaurant: Restaurant) -> dict:
         restaurant=restaurant,
         role=RestaurantMembership.Role.OWNER,
         is_active=True,
-    ).select_related("user")
+    ).select_related("user", "user__staff_profile", "user__customer_profile")
     staff_count = RestaurantMembership.objects.filter(
         restaurant=restaurant,
         is_active=True,
@@ -141,8 +141,34 @@ def _enrich_restaurant(restaurant: Restaurant) -> dict:
     from apps.payments.settings_serializers import RestaurantPaymentSettingsSerializer
 
     payload = RestaurantSerializer(restaurant).data
+
+    def _related_full_name(user) -> str:
+        # Return the stored profile name only (no email-local-part fallback).
+        # OneToOne reverse access raises DoesNotExist — never use bare getattr.
+        try:
+            staff = user.staff_profile
+            if staff and (staff.full_name or "").strip():
+                return staff.full_name.strip()
+        except StaffProfile.DoesNotExist:
+            pass
+        try:
+            customer = user.customer_profile
+            if customer and (customer.full_name or "").strip():
+                return customer.full_name.strip()
+        except Exception:
+            pass
+        return ""
+
     payload["owners"] = [
-        {"id": m.user_id, "email": m.user.email, "role": m.role} for m in owners
+        {
+            "id": m.user_id,
+            "email": m.user.email,
+            "role": m.role,
+            "full_name": _related_full_name(m.user),
+            "phone": (m.user.phone or "").strip(),
+            "is_active": bool(m.user.is_active),
+        }
+        for m in owners
     ]
     payload["stats"] = {
         "staff_count": staff_count,
@@ -664,6 +690,29 @@ class PlatformRestaurantViewSet(viewsets.ViewSet):
             user.is_superuser = False
             user.save()
 
+        # Users directory / Owner Access card read StaffProfile.full_name.
+        existing_staff = StaffProfile.objects.filter(user=user).first()
+        display_name = (data.get("owner_full_name") or "").strip()
+        if len(display_name) < 2:
+            return Response(
+                {"detail": "owner_full_name is required (at least 2 characters)."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        StaffProfile.objects.update_or_create(
+            user=user,
+            defaults={
+                "full_name": display_name,
+                "staff_role": (
+                    existing_staff.staff_role
+                    if existing_staff
+                    else StaffProfile.StaffRole.ADMIN
+                ),
+            },
+        )
+        # Drop cached reverse relation so a follow-up GET sees the new name.
+        if hasattr(user, "_state"):
+            user.__dict__.pop("staff_profile", None)
+
         if data.get("replace_existing"):
             RestaurantMembership.objects.filter(
                 restaurant=restaurant,
@@ -687,12 +736,20 @@ class PlatformRestaurantViewSet(viewsets.ViewSet):
             ),
             summary=f"Assigned owner {user.email} to '{restaurant.name}'",
             restaurant=restaurant,
-            metadata={"owner_email": user.email, "password_reset": password_reset},
+            metadata={
+                "owner_email": user.email,
+                "owner_full_name": display_name,
+                "password_reset": password_reset,
+            },
         )
         return Response(
             {
                 "restaurant_id": restaurant.id,
-                "owner": {"id": user.id, "email": user.email},
+                "owner": {
+                    "id": user.id,
+                    "email": user.email,
+                    "full_name": display_name,
+                },
                 "membership_role": membership.role,
             }
         )
