@@ -1,80 +1,61 @@
-# Restaurant Ordering Platform — Backend
+# Foodie's Lounge — Backend
 
-## Quick Start
+Multi-tenant Django REST + Channels API that powers The Foodie's Lounge (and other Servora white-label restaurants). Each tenant is isolated by `X-Restaurant-Id`: menu, orders, payments (COD / JazzCash / EasyPaisa), vouchers, waiter POS, and kitchen feeds all scope to that restaurant. JWT auth, Celery workers, and Postgres/Redis sit behind a single `/api/` surface that the Next.js admin and Expo guest app call through a thin proxy.
 
-### 1. Create virtual environment
+Operators get live order WebSockets, PRA-aware cash vs digital tax, chunked Android APK uploads, and platform-admin provisioning. Day-to-day work happens in the admin ops hub; this repo is the source of truth for money, menu, and kitchen state.
+
+![Ops dashboard](docs/ops-screenshot.jpg)
+
+![Architecture](docs/architecture.jpg)
+
+```text
+┌─────────────┐   ┌──────────────┐
+│ Guest app   │   │ Admin (Next) │
+│ (Expo)      │   │ /api/proxy   │
+└──────┬──────┘   └──────┬───────┘
+       │  JWT + X-Restaurant-Id  │
+       └───────────┬─────────────┘
+                   ▼
+        ┌─────────────────────┐
+        │ Django REST + WS    │
+        │ Orders · Payments   │
+        │ Menu · Vouchers     │
+        └──────────┬──────────┘
+                   ▼
+        ┌──────┐ ┌──────┐ ┌───────┐
+        │Postgres│ │Redis │ │Media │
+        └──────┘ └──────┘ └───────┘
+```
+
+## Quick start
+
 ```bash
 python -m venv venv
-venv\Scripts\activate  # Windows
-# source venv/bin/activate  # Mac/Linux
-```
-
-### 2. Install dependencies
-```bash
+venv\Scripts\activate          # Windows
 pip install -r requirements/development.txt
-```
-
-### 3. Set up environment
-```bash
-copy .env.example .env
-# Edit .env with your database, Redis, and API credentials
-```
-
-### 4. Set up PostgreSQL
-```sql
-CREATE DATABASE foodies_lounge_db;
--- Enable pg_trgm extension for fuzzy search (also created by migrations)
-CREATE EXTENSION IF NOT EXISTS pg_trgm;
-```
-
-### 5. Run migrations + seed menu
-```bash
-python manage.py makemigrations
+copy .env.example .env         # set DB_* / PUBLIC_BASE_URL
 python manage.py migrate
 python manage.py seed_menu
+python manage.py runserver     # + celery -A config worker -l info
 ```
 
-### 6. Create superuser
+## Tests
+
 ```bash
-python manage.py createsuperuser
+pytest
+# or: pytest tests/orders tests/payments -q
 ```
 
-### 7. Run development server
-```bash
-# HTTP + WebSocket (via Daphne)
-python manage.py runserver
+Uses Postgres (`TEST_DB_NAME`, default `test_foodies_lounge`) because menu search migrations need `pg_trgm`.
 
-# In a separate terminal — Celery worker
-celery -A config worker -l info
+## Key API surfaces
 
-# In a separate terminal — Celery beat (scheduled tasks)
-celery -A config beat -l info
-```
-
-## API Endpoints
-
-| Endpoint | Methods | Description |
-|---|---|---|
-| `/api/auth/users/` | POST | Register new user |
-| `/api/auth/jwt/create/` | POST | Login (get JWT tokens) |
-| `/api/auth/jwt/refresh/` | POST | Refresh access token |
-| `/api/accounts/addresses/` | CRUD | Manage delivery addresses |
-| `/api/accounts/profile/me/` | GET, PATCH | View/update profile |
-| `/api/restaurant/` | CRUD | Restaurant management |
-| `/api/menu/categories/` | CRUD | Menu categories |
-| `/api/menu/categories/catalog/` | GET, PUT | Flat catalog (admin + mobile) |
-| `/api/menu/categories/full_menu/` | GET | Full menu with items |
-| `/api/menu/items/` | CRUD | Menu items |
-| `/api/menu/items/search/?q=` | GET | Fuzzy search menu items |
-| `/api/orders/` | CRUD | Orders |
-| `/api/orders/active/` | GET | Active orders |
-| `/api/orders/{id}/update_status/` | PATCH | Update order status |
-| `/api/payments/initiate/` | POST | Start payment |
-| `/api/payments/verify/` | POST | Verify payment |
-
-## WebSocket Endpoints
-
-| Endpoint | Description |
+| Area | Prefix |
 |---|---|
-| `ws://host/ws/orders/admin/{restaurant_id}/?token=JWT` | Admin order feed |
-| `ws://host/ws/orders/customer/?token=JWT` | Customer order updates |
+| Auth / me | `/api/auth/`, `/api/accounts/` |
+| Restaurant + vouchers | `/api/restaurant/` |
+| Menu | `/api/menu/` |
+| Orders + waiter | `/api/orders/` |
+| Payments | `/api/payments/` |
+| Platform admin | `/api/platform/` |
+| Live orders WS | `ws://…/ws/orders/admin/{id}/` |
