@@ -7,9 +7,9 @@ DB_NAME=foodies_lounge_db
 DB_USER=foodies_lounge
 DB_PASS="${DB_PASS:?DB_PASS required}"
 DJANGO_SECRET_KEY="${DJANGO_SECRET_KEY:?DJANGO_SECRET_KEY required}"
-VPS_IP="${VPS_IP:-187.53.140.138}"
+VPS_IP="${VPS_IP:?VPS_IP required — e.g. export VPS_IP=your.server.ip}"
 # Unique ports — Flaship uses 8002 (nginx loopback) and 3000 (Next)
-PUBLIC_PORT=8003
+PUBLIC_PORT="${PUBLIC_PORT:-8003}"
 DAPHNE_PORT=8004
 # Redis DBs reserved for this app (Flaship uses 0–1)
 REDIS_BROKER_DB=10
@@ -74,8 +74,8 @@ CELERY_RESULT_BACKEND=redis://127.0.0.1:6379/${REDIS_RESULT_DB}
 
 CORS_ALLOWED_ORIGINS=http://${VPS_IP}:${PUBLIC_PORT},http://localhost:3000,http://localhost:3001,http://127.0.0.1:3001
 
-DEFAULT_FROM_EMAIL=thefoodieslounge1@gmail.com
-PUBLIC_BASE_URL=http://${VPS_IP}:${PUBLIC_PORT}
+DEFAULT_FROM_EMAIL=${DEFAULT_FROM_EMAIL:-Servora <noreply@example.com>}
+PUBLIC_BASE_URL=${PUBLIC_BASE_URL:-http://${VPS_IP}:${PUBLIC_PORT}}
 EOF
 chmod 640 "$APP_DIR/.env"
 

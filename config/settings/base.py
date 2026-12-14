@@ -14,7 +14,8 @@ BASE_DIR = Path(__file__).resolve().parent.parent.parent
 # Load environment variables from .env file
 load_dotenv(BASE_DIR / ".env")
 
-SECRET_KEY = os.getenv("DJANGO_SECRET_KEY", "change-me-in-production")
+# Fail closed: never ship with a public default signing key.
+SECRET_KEY = os.environ["DJANGO_SECRET_KEY"]
 
 # --------------------------------------------------------------------------
 # Application definition
@@ -141,7 +142,7 @@ STATIC_ROOT = BASE_DIR / "staticfiles"
 
 MEDIA_URL = "media/"
 MEDIA_ROOT = BASE_DIR / "media"
-# Absolute origin for uploaded media URLs (e.g. http://187.53.140.138:8003)
+# Absolute origin for uploaded media URLs (e.g. https://api.example.com)
 PUBLIC_BASE_URL = os.getenv("PUBLIC_BASE_URL", "").rstrip("/")
 
 # Google Sign-In — comma-separated OAuth client IDs (Web + Android)

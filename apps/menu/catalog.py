@@ -5,6 +5,8 @@ used by admin panel and mobile app.
 
 from __future__ import annotations
 
+import os
+
 from django.db import transaction
 from django.utils import timezone
 from django.utils.text import slugify
@@ -15,14 +17,18 @@ from .models import Category, ItemModifier, MenuItem
 from .serializers import CategorySerializer, MenuItemSerializer
 
 
+# Contact fields come from env / ops UI — do not commit live phone/email here.
 DEFAULT_RESTAURANT = {
     "name": "The Foodie's Lounge",
     "slug": "foodies-lounge",
     "description": "Fast food restaurant in Faisalabad — burgers, pizza, fries & more.",
-    "phone": "+92 322 6700396 / +92 332 1600507",
-    "email": "thefoodieslounge1@gmail.com",
-    "address": "Main D Ground Near Baba Tikka, Faisalabad, Pakistan, 38000",
-    "website": "https://www.facebook.com/thefoodieslounge/",
+    "phone": os.getenv("SEED_RESTAURANT_PHONE", ""),
+    "email": os.getenv("SEED_RESTAURANT_EMAIL", ""),
+    "address": os.getenv(
+        "SEED_RESTAURANT_ADDRESS",
+        "Faisalabad, Pakistan",
+    ),
+    "website": os.getenv("SEED_RESTAURANT_WEBSITE", ""),
     "delivery_fee": 150,
     "min_order_amount": 500,
     "delivery_radius_km": 8,

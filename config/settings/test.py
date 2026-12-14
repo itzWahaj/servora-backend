@@ -5,10 +5,12 @@ isolated ``test_*`` database, eager Celery, in-memory channels/cache.
 
 import os
 
+# Must be set before importing base (SECRET_KEY has no fallback).
+os.environ.setdefault("DJANGO_SECRET_KEY", "test-secret-key-not-for-production")
+
 from .base import *  # noqa: F401, F403
 
 DEBUG = False
-SECRET_KEY = "test-secret-key-not-for-production"
 
 DATABASES = {
     "default": {
